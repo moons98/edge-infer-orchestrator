@@ -212,7 +212,7 @@ int main(int argc, char** argv) try {
                           "bs_look_in_l,bs_look_in_r,bs_look_out_l,bs_look_out_r,head_yaw,head_pitch,head_roll,"
                           "gaze_yaw,gaze_pitch,gaze_eye,glasses,sunglasses,mask,seq,mesh_seq,face_seq,attr_seq,"
                           "present,calibrated,zone,off_road_s,distract_alarm,alert,glasses_on,sunglasses_on,mask_on,"
-                          "blinks,microsleeps,eye_note\n");
+                          "blinks,microsleeps,eye_note,head_yaw_raw,head_pitch_raw,gaze_yaw_raw,gaze_pitch_raw\n");
     }
     if (a.display) cv::namedWindow("dms", cv::WINDOW_AUTOSIZE);
 
@@ -317,11 +317,15 @@ int main(int argc, char** argv) try {
             // Which frame each shown result came from (equal to seq = computed on this very frame).
             std::fprintf(csv, "%ld,%ld,%ld,%ld,", r.frame.seq, r.mesh_seq, fs ? fs->seq : -1L, at ? at->seq : -1L);
             const auto& acc = dms.accessories();
-            std::fprintf(csv, "%d,%d,%s,%.3f,%d,%s,%d,%d,%d,%ld,%ld,%s\n", dms.present(), dms.baseline().ready(),
+            std::fprintf(csv, "%d,%d,%s,%.3f,%d,%s,%d,%d,%d,%ld,%ld,%s,", dms.present(), dms.baseline().ready(),
                          to_string(dms.distraction().zone()), dms.distraction().off_road_s(), dms.distraction().alarm(),
                          to_string(dms.alerts().shown()), acc.worn(AccessoryMonitor::GLASSES),
                          acc.worn(AccessoryMonitor::SUNGLASSES), acc.worn(AccessoryMonitor::MASK), eyes.blinks(),
                          eyes.microsleeps(), to_string(dms.eye_note()));
+            if (face.pose) std::fprintf(csv, "%.2f,%.2f,", face.raw_head_yaw, face.raw_head_pitch);
+            else std::fprintf(csv, ",,");
+            if (face.gaze) std::fprintf(csv, "%.2f,%.2f\n", face.raw_gaze_yaw, face.raw_gaze_pitch);
+            else std::fprintf(csv, ",\n");
         }
 
         const double wall = now_s();

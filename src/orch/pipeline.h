@@ -12,6 +12,7 @@
 #include "io/capture.h"
 #include "models/face_models.h"
 #include "models/head_pose.h"
+#include "dms/one_euro.h"
 #include "orch/affinity.h"
 #include "orch/mailbox.h"
 #include "orch/model_stat.h"
@@ -46,12 +47,14 @@ struct TrackResult {
     long mesh_seq = -1;           // frame the mesh came from (older than frame.seq while held)
 };
 
-// CPU-stage output: everything computed from one mesh.
+// CPU-stage output: everything computed from one mesh. pose / gaze angles are One Euro
+// filtered (the head-pose axes drawn on the image stay raw); raw_* keep the unfiltered values.
 struct FaceState {
     std::optional<Blendshapes> blend;  // held between blendshape runs
     std::optional<HeadPose> pose;
     std::optional<FusedGaze> gaze;
     EyeUse eye_use = EyeUse::BOTH;  // which eyes this frame's head yaw allows (EAR and eyeLook)
+    float raw_head_yaw = 0, raw_head_pitch = 0, raw_gaze_yaw = 0, raw_gaze_pitch = 0;
 };
 
 // Device workers and the per-frame flow between them:
@@ -120,6 +123,10 @@ private:
     // Held blendshapes and the eye choice, touched only on the CPU worker.
     std::optional<Blendshapes> blend_;
     EyeSelector eye_sel_;
+    // Tuned on my_video / my_video2 (frame-to-frame jitter vs lag during head turns):
+    // head -71..-86% jitter at 33-50 ms lag, gaze -69..-79% at 33-50 ms.
+    OneEuro f_head_yaw_{{0.5, 0.03}}, f_head_pitch_{{0.5, 0.03}}, f_head_roll_{{0.5, 0.03}};
+    OneEuro f_gaze_yaw_{{0.5, 0.01}}, f_gaze_pitch_{{0.5, 0.01}};
 
     Mailbox<TrackResult> track_;
     Mailbox<FaceState> face_;

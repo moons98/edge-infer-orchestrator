@@ -9,6 +9,7 @@
 #include "dms/alerts.h"
 #include "dms/dms_monitor.h"
 #include "dms/eye_select.h"
+#include "dms/one_euro.h"
 #include "dms/gaze_zone.h"
 #include "dms/presence.h"
 
@@ -252,6 +253,28 @@ int main() {
         k.update(tk += 1.0 / 30, 34);
         const EyeUse during = k.update(tk += 1.0 / 30, 44);
         check(before == EyeUse::NONE && during == EyeUse::NONE, "eye select: one-frame yaw spike ignored (hold 0.15s)");
+    }
+    {
+        // Still + noise: strongly smoothed. Step: follows within a few frames. Gap: restarts.
+        OneEuro f({0.5, 0.03});
+        double sq_raw = 0, sq_f = 0, prev_raw = 0, prev_f = 0;
+        for (int i = 0; i < 300; ++i) {
+            const double x = (i % 2 ? 0.5 : -0.5), y = f(i / 30.0, x);
+            if (i > 30) {
+                sq_raw += (x - prev_raw) * (x - prev_raw);
+                sq_f += (y - prev_f) * (y - prev_f);
+            }
+            prev_raw = x;
+            prev_f = y;
+        }
+        check(sq_f < 0.1 * sq_raw, "one euro: frame jitter reduced > 90% when still");
+        OneEuro g({0.5, 0.03});
+        double y = 0;
+        for (int i = 0; i < 30; ++i) y = g(i / 30.0, 0);
+        for (int i = 30; i < 36; ++i) y = g(i / 30.0, 40);  // 40 deg head turn, 0.2 s later
+        check(y > 30, "one euro: follows a 40 deg step within 0.2 s");
+        y = g(2.0, -10);
+        check(y == -10, "one euro: restarts after a gap");
     }
     std::printf(failures ? "%d failed\n" : "all passed\n", failures);
     return failures ? 1 : 0;

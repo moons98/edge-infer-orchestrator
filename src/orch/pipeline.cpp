@@ -1,6 +1,7 @@
 #include "orch/pipeline.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <exception>
 #include <future>
@@ -286,6 +287,7 @@ void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Size frame
     if (!mesh) {
         blend_.reset();
         eye_sel_.reset();
+        for (OneEuro* f : {&f_head_yaw_, &f_head_pitch_, &f_head_roll_, &f_gaze_yaw_, &f_gaze_pitch_}) f->reset();
         face_.put(s, from, Trace::now());
         notify_published();
         return;
@@ -309,6 +311,24 @@ void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Size frame
         if (s.pose && blend_) {
             const FusedGaze g = fuse_gaze(*s.pose, *blend_, *mesh, s.eye_use);
             if (g.valid) s.gaze = g;
+        }
+        if (s.pose) {
+            s.raw_head_yaw = s.pose->yaw;
+            s.raw_head_pitch = s.pose->pitch;
+            s.pose->yaw = static_cast<float>(f_head_yaw_(from.t, s.pose->yaw));
+            s.pose->pitch = static_cast<float>(f_head_pitch_(from.t, s.pose->pitch));
+            s.pose->roll = static_cast<float>(f_head_roll_(from.t, s.pose->roll));
+        }
+        if (s.gaze) {
+            s.raw_gaze_yaw = s.gaze->yaw;
+            s.raw_gaze_pitch = s.gaze->pitch;
+            s.gaze->yaw = static_cast<float>(f_gaze_yaw_(from.t, s.gaze->yaw));
+            s.gaze->pitch = static_cast<float>(f_gaze_pitch_(from.t, s.gaze->pitch));
+            // Arrow direction from the filtered angles (inverse of yaw = atan2(x, -z), pitch = atan2(-y, -z)).
+            const float d2r = static_cast<float>(M_PI / 180);
+            cv::Vec3f d(std::tan(s.gaze->yaw * d2r), -std::tan(s.gaze->pitch * d2r), -1.f);
+            d /= static_cast<float>(cv::norm(d));
+            s.gaze->dir2d = {d[0], d[1]};
         }
     }
     s.blend = blend_;
