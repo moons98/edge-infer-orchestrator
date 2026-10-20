@@ -6,7 +6,7 @@
 
 #include <opencv2/core.hpp>
 
-#include "dms/eye_state.h"
+#include "dms/dms_monitor.h"
 #include "models/face_models.h"
 #include "models/head_pose.h"
 #include "orch/model_stat.h"
@@ -26,7 +26,7 @@ struct FrameView {
     std::optional<Blendshapes> blend;
     std::optional<HeadPose> pose;
     std::optional<FusedGaze> gaze;
-    const EyeStateMachine* eyes = nullptr;
+    const DmsMonitor* dms = nullptr;
     const std::vector<ModelStat>* stats = nullptr;
 };
 

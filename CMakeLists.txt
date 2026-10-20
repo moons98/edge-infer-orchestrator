@@ -23,6 +23,8 @@ find_library(QNN_TFLITE_DELEGATE QnnTFLiteDelegate PATHS /usr/lib REQUIRED)
 add_library(dms_logic STATIC
   src/dms/eye_state.cpp
   src/dms/gaze_zone.cpp
+  src/dms/alerts.cpp
+  src/dms/dms_monitor.cpp
   src/orch/worker.cpp
   src/orch/trace.cpp
   src/orch/model_stat.cpp

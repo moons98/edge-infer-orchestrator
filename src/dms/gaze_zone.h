@@ -10,31 +10,35 @@ struct Angles {
     float yaw = 0, pitch = 0;
 };
 
-// The driver's own "looking at the road" direction, taken while they settle in: the median of
-// the first calib_s of open-eyed samples after they appear. The camera sits below and to the
-// side of the face, so straight ahead is not (0, 0) (pitch reads ~+23 deg on the test videos).
-// Restarts when the samples spread more than max_spread_deg (the driver was not looking ahead).
+// The driver's own "looking at the road" direction, taken while they settle in. The camera
+// sits below and to the side of the face, so straight ahead is not (0, 0) (head pitch reads
+// about -23 deg on the test videos).
+// Over calib_s of open-eyed samples the head must hold still (90th percentile distance from the
+// median <= max_head_spread_deg, else start over); the baselines are the medians of head pose
+// and of gaze. Gaze itself is not used to decide stillness: eyeLook jitters by 10-30 deg even
+// when looking ahead, and the median takes care of it.
 struct BaselineConfig {
     double calib_s = 3.0;
-    float max_spread_deg = 6.0f;
+    float max_head_spread_deg = 5.0f;
 };
 
 class Baseline {
 public:
     explicit Baseline(BaselineConfig cfg = {}) : cfg_(cfg) {}
-    // gaze: current gaze, or nullopt (no face / eyes closed): such samples are skipped.
-    void update(double t, std::optional<Angles> gaze);
+    // Samples with no head or gaze (no face, eyes closed) are skipped.
+    void update(double t, std::optional<Angles> head, std::optional<Angles> gaze);
     bool ready() const { return ready_; }
     double progress(double t) const;  // 0..1 while calibrating
-    Angles value() const { return value_; }
+    Angles head() const { return head_; }
+    Angles gaze() const { return gaze_; }
     void reset();
 
 private:
     BaselineConfig cfg_;
     bool ready_ = false;
     double start_ = -1;
-    std::vector<Angles> samples_;
-    Angles value_;
+    std::vector<Angles> heads_, gazes_;
+    Angles head_, gaze_;
 };
 
 // Where the gaze is relative to the baseline. ROAD within +-yaw_deg / +-pitch_deg; once outside,

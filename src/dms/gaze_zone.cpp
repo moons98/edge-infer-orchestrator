@@ -17,7 +17,8 @@ float median(std::vector<float> v) {
 void Baseline::reset() {
     ready_ = false;
     start_ = -1;
-    samples_.clear();
+    heads_.clear();
+    gazes_.clear();
 }
 
 double Baseline::progress(double t) const {
@@ -26,27 +27,36 @@ double Baseline::progress(double t) const {
     return std::min(1.0, (t - start_) / cfg_.calib_s);
 }
 
-void Baseline::update(double t, std::optional<Angles> gaze) {
-    if (ready_ || !gaze) return;
-    if (start_ < 0) start_ = t;
-    samples_.push_back(*gaze);
-    if (t - start_ < cfg_.calib_s) return;
+namespace {
 
+Angles median_of(const std::vector<Angles>& v) {
     std::vector<float> ys, ps;
-    for (const auto& s : samples_) {
+    for (const auto& s : v) {
         ys.push_back(s.yaw);
         ps.push_back(s.pitch);
     }
-    const Angles m{median(ys), median(ps)};
-    // Spread = 90th percentile distance from the median; a glance away restarts calibration.
+    return {median(ys), median(ps)};
+}
+
+}  // namespace
+
+void Baseline::update(double t, std::optional<Angles> head, std::optional<Angles> gaze) {
+    if (ready_ || !head || !gaze) return;
+    if (start_ < 0) start_ = t;
+    heads_.push_back(*head);
+    gazes_.push_back(*gaze);
+    if (t - start_ < cfg_.calib_s) return;
+
+    const Angles m = median_of(heads_);
     std::vector<float> d;
-    for (const auto& s : samples_) d.push_back(std::hypot(s.yaw - m.yaw, s.pitch - m.pitch));
+    for (const auto& s : heads_) d.push_back(std::hypot(s.yaw - m.yaw, s.pitch - m.pitch));
     std::sort(d.begin(), d.end());
-    if (d[d.size() * 9 / 10] > cfg_.max_spread_deg) {
+    if (d[d.size() * 9 / 10] > cfg_.max_head_spread_deg) {  // head moved: not settled yet
         reset();
         return;
     }
-    value_ = m;
+    head_ = m;
+    gaze_ = median_of(gazes_);
     ready_ = true;
 }
 

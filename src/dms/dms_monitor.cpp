@@ -1,0 +1,73 @@
+#include "dms/dms_monitor.h"
+
+#include <cmath>
+
+namespace dms {
+
+const char* to_string(DmsMonitor::EyeNote n) {
+    switch (n) {
+        case DmsMonitor::EyeNote::NONE: return "";
+        case DmsMonitor::EyeNote::SUNGLASSES: return "sunglasses";
+        case DmsMonitor::EyeNote::HEAD_DOWN: return "head down";
+    }
+    return "?";
+}
+
+DmsMonitor::DmsMonitor(DmsConfig cfg)
+    : cfg_(cfg),
+      presence_(cfg.presence),
+      accessories_(cfg.accessory),
+      eyes_(cfg.eyes),
+      base_(cfg.baseline),
+      distraction_(cfg.distraction),
+      alerts_(cfg.alerts) {}
+
+void DmsMonitor::reset() {
+    accessories_.reset();
+    eyes_ = EyeStateMachine(cfg_.eyes);
+    base_.reset();
+    distraction_.reset();
+    eye_note_ = EyeNote::NONE;
+    show_gaze_ = false;
+    gaze_rel_.reset();
+}
+
+std::vector<AlertEvent> DmsMonitor::update(const DmsInput& in) {
+    const bool was_present = presence_.present();
+    const bool present = presence_.update(in.t, in.face);
+    if (!present) {
+        if (was_present) reset();
+        return alerts_.update(in.t, false, false, false);
+    }
+
+    std::optional<Angles> head_rel;
+    if (in.head && base_.ready()) head_rel = Angles{in.head->yaw - base_.head().yaw, in.head->pitch - base_.head().pitch};
+    const bool frontal = !base_.ready() || (head_rel && std::abs(head_rel->yaw) <= cfg_.attrib_max_yaw_deg &&
+                                            std::abs(head_rel->pitch) <= cfg_.attrib_max_pitch_deg);
+    accessories_.update(in.t, in.face && frontal ? in.attrib : std::nullopt);
+
+    // Eyes we cannot judge: the head pitched down (lids look closed), or behind sunglasses.
+    std::optional<float> ear = in.ear;
+    eye_note_ = EyeNote::NONE;
+    if (head_rel && head_rel->pitch > cfg_.head_down_deg) {
+        eye_note_ = EyeNote::HEAD_DOWN;
+    } else if (accessories_.worn(AccessoryMonitor::SUNGLASSES)) {
+        eye_note_ = EyeNote::SUNGLASSES;
+    }
+    if (eye_note_ != EyeNote::NONE) ear.reset();
+    eyes_.update(in.t, ear);
+    const bool closed = eyes_.state() == EyeState::CLOSED;
+
+    // Calibrate on open-eyed samples only.
+    const bool open = eyes_.state() == EyeState::OPEN || eye_note_ == EyeNote::SUNGLASSES;
+    if (open) base_.update(in.t, in.head, in.gaze);
+
+    gaze_rel_.reset();
+    if (in.gaze && base_.ready()) gaze_rel_ = Angles{in.gaze->yaw - base_.gaze().yaw, in.gaze->pitch - base_.gaze().pitch};
+    if (base_.ready()) distraction_.update(in.t, gaze_rel_, closed);
+    show_gaze_ = in.gaze && !closed;
+
+    return alerts_.update(in.t, true, eyes_.alarm(), distraction_.alarm());
+}
+
+}  // namespace dms

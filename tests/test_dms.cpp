@@ -5,6 +5,8 @@
 #include <optional>
 
 #include "dms/accessories.h"
+#include "dms/alerts.h"
+#include "dms/dms_monitor.h"
 #include "dms/gaze_zone.h"
 #include "dms/presence.h"
 
@@ -79,14 +81,16 @@ int main() {
     }
     {
         Baseline b;
-        run(0, 3.1, 30, [&](double t) { b.update(t, Angles{5.f + (t > 1.5f ? 1.f : 0.f), 23.f}); });
-        check(b.ready() && std::abs(b.value().yaw - 6) < 1.01f && std::abs(b.value().pitch - 23) < 0.01f,
-              "baseline: median of 3s looking ahead");
+        // Gaze jitters (eyeLook) while the head holds still: still calibrates, gaze = median.
+        long k = 0;
+        run(0, 3.1, 30, [&](double t) { b.update(t, Angles{2.f, -23.f}, Angles{(k++ % 3) * 10.f - 10.f, 4.f}); });
+        check(b.ready() && std::abs(b.head().pitch + 23) < 0.01f && std::abs(b.gaze().yaw) < 0.01f,
+              "baseline: still head, jittery gaze -> medians");
         Baseline c;
-        run(0, 3.1, 30, [&](double t) { c.update(t, Angles{t < 2 ? 0.f : 30.f, 20.f}); });
-        check(!c.ready(), "baseline: a glance away during calibration restarts it");
-        run(3.1, 6.3, 30, [&](double t) { c.update(t, Angles{2.f, 20.f}); });
-        check(c.ready() && std::abs(c.value().yaw - 2) < 0.01f, "baseline: calibrates on the next steady 3s");
+        run(0, 3.1, 30, [&](double t) { c.update(t, Angles{t < 2 ? 0.f : 30.f, -23.f}, Angles{0, 0}); });
+        check(!c.ready(), "baseline: head turning during calibration restarts it");
+        run(3.1, 6.3, 30, [&](double t) { c.update(t, Angles{2.f, -23.f}, Angles{1.f, 3.f}); });
+        check(c.ready() && std::abs(c.gaze().pitch - 3) < 0.01f, "baseline: calibrates on the next steady 3s");
     }
     {
         ZoneConfig z;
@@ -132,6 +136,77 @@ int main() {
         run(0, 1, 10, [&](double t) { m.update(t, Angles{0, 0}, false); });
         run(1, 4.6, 10, [&](double t) { m.update(t, Angles{-30, 0}, false); });
         check(m.alarm(), "distraction: alarm at 10 Hz too");
+    }
+    {
+        AlertManager a;
+        auto ev = a.update(0, true, false, true);
+        check(ev.size() == 1 && a.shown() == Alert::DISTRACTED, "alerts: distraction raised");
+        a.update(0.3, true, false, false);
+        a.update(0.9, true, false, false);
+        check(a.active(Alert::DISTRACTED), "alerts: stays at least 1s");
+        a.update(1.0, true, false, false);
+        check(!a.active(Alert::DISTRACTED), "alerts: cleared after 1s and 0.5s without the condition");
+        a.update(2.0, true, true, true);
+        check(a.shown() == Alert::DROWSY, "alerts: drowsy outranks distraction");
+        // Flicker: condition toggles every 0.1s -> must stay on.
+        bool always_on = true;
+        for (int i = 0; i < 30; ++i) {
+            a.update(2.1 + i * 0.1, true, i % 2 == 0, false);
+            always_on &= a.active(Alert::DROWSY);
+        }
+        check(always_on, "alerts: flickering condition does not toggle the alert");
+        a.update(5.5, true, true, true);  // both on
+        ev = a.update(6, false, true, true);
+        check(!a.active(Alert::DROWSY) && !a.active(Alert::DISTRACTED) && ev.size() == 2, "alerts: absent clears all");
+    }
+    {
+        // End to end: 3s to PRESENT, 3s calibration, then 4s looking away -> distraction.
+        DmsMonitor m;
+        auto in = [](double t, float ear, Angles g) {
+            DmsInput i;
+            i.t = t;
+            i.face = true;
+            i.ear = ear;
+            i.gaze = g;
+            i.head = Angles{0, -23};
+            i.attrib = AccessoryProbs{};
+            return i;
+        };
+        run(0, 3.1, 30, [&](double t) { m.update(in(t, 0.3f, {0, 20})); });
+        check(m.present() && !m.baseline().ready(), "monitor: present, calibrating");
+        run(3.1, 6.3, 30, [&](double t) { m.update(in(t, 0.3f, {0, 20})); });
+        check(m.baseline().ready(), "monitor: calibrated");
+        run(6.3, 10.0, 30, [&](double t) { m.update(in(t, 0.3f, {35, 20})); });
+        check(m.alerts().shown() == Alert::DISTRACTED, "monitor: looking right 3.7s -> DISTRACTED");
+        run(10.0, 11.5, 30, [&](double t) { m.update(in(t, 0.3f, {0, 20})); });
+        run(11.5, 14.7, 30, [&](double t) { m.update(in(t, 0.1f, {0, 20})); });
+        check(m.alerts().shown() == Alert::DROWSY && !m.show_gaze(), "monitor: eyes closed 3.2s -> DROWSY, gaze hidden");
+        // Head down (pitch +35 from baseline) with low EAR: looking down, not asleep.
+        DmsMonitor h;
+        run(0, 6.5, 30, [&](double t) { h.update(in(t, 0.3f, {0, 20})); });
+        run(6.5, 11, 30, [&](double t) {
+            DmsInput i = in(t, 0.11f, {0, -30});
+            i.head = Angles{0, 12};
+            h.update(i);
+        });
+        check(h.eye_note() == DmsMonitor::EyeNote::HEAD_DOWN && h.alerts().shown() == Alert::DISTRACTED,
+              "monitor: head down + low EAR -> looking down -> DISTRACTED, not DROWSY");
+        DmsMonitor s;
+        auto sun = [&](double t, float ear) {
+            DmsInput i = in(t, ear, {0, 20});
+            i.attrib = AccessoryProbs{0.1f, 0.95f, 0.0f};
+            return i;
+        };
+        run(0, 8, 30, [&](double t) { s.update(sun(t, 0.3f)); });
+        run(8, 13, 30, [&](double t) { s.update(sun(t, 0.1f)); });
+        check(s.eye_note() == DmsMonitor::EyeNote::SUNGLASSES && s.alerts().shown() == Alert::NONE,
+              "monitor: sunglasses -> eyes not judged, no drowsiness alarm");
+        run(13, 17, 30, [&](double t) {
+            DmsInput i;
+            i.t = t;
+            s.update(i);
+        });
+        check(!s.present() && s.alerts().shown() == Alert::NONE, "monitor: driver leaves -> ABSENT, no alerts");
     }
     std::printf(failures ? "%d failed\n" : "all passed\n", failures);
     return failures ? 1 : 0;

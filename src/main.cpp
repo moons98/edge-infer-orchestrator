@@ -22,7 +22,7 @@
 #include <opencv2/imgproc.hpp>
 #include <opencv2/videoio.hpp>
 
-#include "dms/eye_state.h"
+#include "dms/dms_monitor.h"
 #include "io/capture.h"
 #include "io/frame_source.h"
 #include "orch/affinity.h"
@@ -51,6 +51,7 @@ struct Args {
     bool rt = true;
     long max_frames = -1;
     double alarm_s = 3.0;
+    double distract_s = 3.5;
 };
 
 void usage() {
@@ -74,6 +75,7 @@ void usage() {
         "  --realtime        pace file input at its native fps and drop frames like a camera\n"
         "  --max-frames N    stop after N frames\n"
         "  --alarm-s S       eyes-closed seconds before the drowsiness alarm (default 3)\n"
+        "  --distract-s S    off-road seconds before the distraction alarm (default 3.5, Euro NCAP 3-4)\n"
         "  --verbose         print model tensor info");
 }
 
@@ -112,6 +114,7 @@ Args parse(int argc, char** argv) {
         else if (k == "--realtime") a.realtime = true;
         else if (k == "--max-frames") a.max_frames = std::stol(need(i));
         else if (k == "--alarm-s") a.alarm_s = std::stod(need(i));
+        else if (k == "--distract-s") a.distract_s = std::stod(need(i));
         else if (k == "--verbose") a.verbose = true;
         else if (k == "-h" || k == "--help") { usage(); std::exit(0); }
         else throw std::invalid_argument("unknown option " + k);
@@ -194,9 +197,10 @@ int main(int argc, char** argv) try {
     CaptureThread cap(std::move(source), a.realtime, layout.capture);
     const FrameSource* src = &cap.source();
 
-    EyeStateConfig ecfg;
-    ecfg.alarm_s = a.alarm_s;
-    EyeStateMachine eyes(ecfg);
+    DmsConfig dcfg;
+    dcfg.eyes.alarm_s = a.alarm_s;
+    dcfg.distraction.alarm_s = a.distract_s;
+    DmsMonitor dms(dcfg);
 
     cv::VideoWriter writer;
     FILE* csv = nullptr;
@@ -206,7 +210,9 @@ int main(int argc, char** argv) try {
         std::fprintf(csv, "t,face,ear_l,ear_r,ear,state,closed_s,alarm,perclos,det_ran,det_n,det_score,"
                           "bs_blink_l,bs_blink_r,bs_jaw,bs_look_down_l,bs_look_down_r,bs_look_up_l,bs_look_up_r,"
                           "bs_look_in_l,bs_look_in_r,bs_look_out_l,bs_look_out_r,head_yaw,head_pitch,head_roll,"
-                          "gaze_yaw,gaze_pitch,gaze_eye,glasses,sunglasses,mask,seq,mesh_seq,face_seq,attr_seq\n");
+                          "gaze_yaw,gaze_pitch,gaze_eye,glasses,sunglasses,mask,seq,mesh_seq,face_seq,attr_seq,"
+                          "present,calibrated,zone,off_road_s,distract_alarm,alert,glasses_on,sunglasses_on,mask_on,"
+                          "blinks,microsleeps,eye_note\n");
     }
     if (a.display) cv::namedWindow("dms", cv::WINDOW_AUTOSIZE);
 
@@ -265,7 +271,16 @@ int main(int argc, char** argv) try {
 
         std::optional<std::array<float, 2>> ear;
         if (r.mesh) ear = eye_aspect_ratio(*r.mesh);
-        eyes.update(t, ear ? std::optional<float>(((*ear)[0] + (*ear)[1]) / 2) : std::nullopt);
+        DmsInput din;
+        din.t = t;
+        din.face = r.mesh.has_value();
+        if (ear) din.ear = ((*ear)[0] + (*ear)[1]) / 2;
+        if (face.gaze) din.gaze = Angles{face.gaze->yaw, face.gaze->pitch};
+        if (face.pose) din.head = Angles{face.pose->yaw, face.pose->pitch};
+        if (attrib) din.attrib = AccessoryProbs{attrib->glasses, attrib->sunglasses, attrib->mask};
+        for (const auto& e : dms.update(din))
+            std::printf("EVENT t=%.2f %s %s\n", e.t, to_string(e.alert), e.on ? "on" : "off");
+        const EyeStateMachine& eyes = dms.eyes();
 
         if (csv) {
             std::fprintf(csv, "%.4f,%d,", t, r.mesh ? 1 : 0);
@@ -290,7 +305,13 @@ int main(int argc, char** argv) try {
             if (attrib) std::fprintf(csv, "%.3f,%.3f,%.3f,", attrib->glasses, attrib->sunglasses, attrib->mask);
             else std::fprintf(csv, ",,,");
             // Which frame each shown result came from (equal to seq = computed on this very frame).
-            std::fprintf(csv, "%ld,%ld,%ld,%ld\n", r.frame.seq, r.mesh_seq, fs ? fs->seq : -1L, at ? at->seq : -1L);
+            std::fprintf(csv, "%ld,%ld,%ld,%ld,", r.frame.seq, r.mesh_seq, fs ? fs->seq : -1L, at ? at->seq : -1L);
+            const auto& acc = dms.accessories();
+            std::fprintf(csv, "%d,%d,%s,%.3f,%d,%s,%d,%d,%d,%ld,%ld,%s\n", dms.present(), dms.baseline().ready(),
+                         to_string(dms.distraction().zone()), dms.distraction().off_road_s(), dms.distraction().alarm(),
+                         to_string(dms.alerts().shown()), acc.worn(AccessoryMonitor::GLASSES),
+                         acc.worn(AccessoryMonitor::SUNGLASSES), acc.worn(AccessoryMonitor::MASK), eyes.blinks(),
+                         eyes.microsleeps(), to_string(dms.eye_note()));
         }
 
         const double wall = now_s();
@@ -313,7 +334,7 @@ int main(int argc, char** argv) try {
             v.blend = face.blend;
             v.pose = face.pose;
             v.gaze = face.gaze;
-            v.eyes = &eyes;
+            v.dms = &dms;
             v.stats = &stats;
             draw_overlay(bgr, v);
             if (!a.out.empty()) {
@@ -331,9 +352,10 @@ int main(int argc, char** argv) try {
             last_log = t;
             // age = how old each shown result's input frame is at display time (sample-and-hold).
             auto age = [&](double frame_wall) { return (wall - frame_wall) * 1e3; };
-            std::printf("t=%6.1f fps=%5.1f drop cap=%ld pipe=%ld lat=%.1fms age lm=%.0f face=%.0f attr=%.0fms eyes=%-7s ear=%s |",
+            std::printf("t=%6.1f fps=%5.1f drop cap=%ld pipe=%ld lat=%.1fms age lm=%.0f face=%.0f attr=%.0fms %s eyes=%-7s zone=%-5s alert=%s ear=%s |",
                         t, fps, cap.dropped(), pipe.dropped(), lat_ema, age(r.frame.wall), fs ? age(fs->frame_wall) : -1.0,
-                        at ? age(at->frame_wall) : -1.0, to_string(eyes.state()),
+                        at ? age(at->frame_wall) : -1.0, dms.present() ? "PRESENT" : "ABSENT", to_string(eyes.state()),
+                        to_string(dms.distraction().zone()), to_string(dms.alerts().shown()),
                         ear ? std::to_string(((*ear)[0] + (*ear)[1]) / 2).substr(0, 5).c_str() : "-");
             for (const auto& s : stats)
                 if (s.runs) std::printf(" %s:%s %.1fms %.0f/%.0fHz skip=%ld", s.name.c_str(), s.device.c_str(), s.ema_ms,
