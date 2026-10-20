@@ -31,11 +31,11 @@ namespace {
 
 struct Args {
     std::string source = "cam";
-    std::string models = "bringup/models";
-    std::string det_model = "mediapipe_face_landmarker_v2/face_detector.tflite";
-    std::string lm_model = "mediapipe_face_landmarker_v2/face_landmarks_detector.tflite";
-    std::string bs_model = "mediapipe_face_landmarker_v2/face_blendshapes.tflite";
-    std::string attr_model = "face_attrib_net_w8a8/face_attrib_net-tflite-w8a8/face_attrib_net.tflite";
+    std::string models = "models";  // filled by scripts/fetch_models.sh
+    std::string det_model = "face_detector.tflite";
+    std::string lm_model = "face_landmarks_detector.tflite";
+    std::string bs_model = "face_blendshapes.tflite";
+    std::string attr_model = "face_attrib_net_w8a8.tflite";
     std::string det_dev = "gpu", lm_dev = "gpu", bs_dev = "cpu", attr_dev = "htp";
     double det_hz = 5, bs_hz = 30, attr_hz = 10;
     int width = 1280, height = 720, fps = 0;  // 0 = source default (camera picks, files use their own)
@@ -49,7 +49,7 @@ void usage() {
     std::puts(
         "usage: dms [options]\n"
         "  --source S        cam[:N] (MIPI) | usb[:/dev/videoN] (UVC) | gst:<pipeline> | video file | image (default cam)\n"
-        "  --models DIR      model root (default bringup/models)\n"
+        "  --models DIR      model root (default models, see scripts/fetch_models.sh)\n"
         "  --det-model P     path under --models, also --lm-model --bs-model --attr-model\n"
         "  --det-dev D       cpu|gpu|qnn_gpu|htp, also --lm-dev --bs-dev --attr-dev\n"
         "                    (defaults: det gpu, lm gpu, bs cpu, attr htp)\n"

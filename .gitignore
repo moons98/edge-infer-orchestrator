@@ -1,3 +1,6 @@
+# Models from scripts/fetch_models.sh
+models/
+
 # Bring-up workspace: downloaded models, test videos, logs, one-off experiment scripts
 bringup/
 

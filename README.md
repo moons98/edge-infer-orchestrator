@@ -1,0 +1,72 @@
+# edge-infer-orchestrator
+
+Driver Monitoring System (DMS) demo on a Rubik Pi 3 (Qualcomm QCS6490). Several face models run on
+the CPU, GPU and NPU (Hexagon HTP) at their own rates; their results are fused on the CPU into
+eye state, head pose and gaze, and drawn on the camera image with alerts.
+
+| Model | Source | Device | Rate | Used for |
+|---|---|---|---|---|
+| BlazeFace short-range | MediaPipe Face Landmarker v2 | GPU | 5 Hz, or right away when tracking is lost | finding the face |
+| Face landmarks (478 points) | MediaPipe Face Landmarker v2 | GPU | every frame while tracking | EAR (eye closure), head pose, next frame's crop |
+| Face blendshapes (52) | MediaPipe Face Landmarker v2 | CPU | 30 Hz | eyeLook → gaze |
+| face_attrib_net w8a8 | Qualcomm AI Hub Models | HTP | 10 Hz | glasses / sunglasses / mask |
+
+Head pose comes from fitting MediaPipe's canonical 3D face to the landmarks (`cv::solvePnP`);
+gaze is head pose plus the eye-in-head direction from the blendshape eyeLook coefficients.
+
+## Layout
+
+```
+src/
+  infer/   tflite_model     one TFLite interpreter + delegate (XNNPACK CPU, TFLite GPU, QNN HTP / QNN GPU)
+  models/  face_models      pre/post-processing per model; head_pose: PnP head pose, gaze fusion
+           geometry         rotated ROI crops
+  dms/     eye_state        eye open/closed state machine (debounce, hysteresis, PERCLOS)
+  io/      frame_source     MIPI camera, USB webcam, video file, image
+  ui/      overlay          drawing
+  main.cpp                  pipeline (single thread for now)
+tests/     unit tests for the logic in src/dms
+scripts/   board.sh         sync / build / run on the board; fetch_models.sh
+tools/     bench_devices.sh per-device latency (on the board), prep_video.py, ear_separation.py
+models/    downloaded models (git-ignored)
+```
+
+## Setup
+
+The code is edited on a workstation and built on the board. `scripts/board.sh` copies the
+repository to `~/dms-orchestrator` on the board with rsync and runs commands there over ssh.
+
+```bash
+# 1. Models -> models/ (workstation; face_attrib_net needs `pip install qai-hub-models`)
+scripts/fetch_models.sh
+
+# 2. Board address (default ubuntu@192.168.50.140)
+export BOARD=ubuntu@<board-ip>
+
+# 3. Build on the board and run the unit tests
+scripts/board.sh test
+```
+
+Board packages: `libtensorflow-lite-qcom-dev`, `libqnn-dev`, OpenCV with GStreamer
+(`qtiqmmfsrc` for the MIPI camera). The board image used here ships TFLite 2.16 and QAIRT 2.46.
+
+## Run
+
+```bash
+scripts/board.sh run --source usb --display                 # USB webcam (1280x720 MJPEG, 30 fps) on the board's monitor
+scripts/board.sh run --source cam --display                 # MIPI camera (IMX708, 14 fps)
+scripts/board.sh run --source media/clip.avi --out out.avi --csv out.csv   # video file -> overlay video + per-frame log
+```
+
+`./build/dms --help` lists every option: model paths and devices (`--det-dev gpu`, `--attr-dev htp`, ...),
+per-model rates (`--det-hz`, `--bs-hz`, `--attr-hz`), `--realtime` to play files at their own frame rate,
+`--alarm-s` for the eyes-closed alarm.
+
+Test videos: record a clip on a phone and convert it to the camera's size and rate, so time-based
+logic sees real durations:
+
+```bash
+python tools/prep_video.py media/clip.mp4 --fps 30   # -> media/clip_1280x720_30fps.avi
+```
+
+Face videos and model files are git-ignored. Do not commit them.
