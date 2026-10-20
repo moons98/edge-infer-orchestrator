@@ -39,6 +39,7 @@ struct TrackResult {
     int det_n = 0;
     std::optional<Roi> roi;       // crop for the next frame's landmark run (unset = lost)
     std::optional<FaceMesh> mesh;
+    long mesh_seq = -1;           // frame the mesh came from (older than frame.seq while held)
 };
 
 // CPU-stage output: everything computed from one mesh.
@@ -50,10 +51,15 @@ struct FaceState {
 
 // Device workers and the per-frame flow between them:
 //
-//   submit(frame) -> [landmark worker] BlazeFace (lost / det_hz) -> landmark -> track mailbox
+//   submit(frame) -> [landmark worker] BlazeFace (only when lost) -> landmark -> BlazeFace re-check
+//                         |                                (det_hz) -> track mailbox
 //                         |   '-> [CPU worker] blendshape (bs_hz) -> PnP -> gaze -> face mailbox
 //                         '-> [attr worker] face_attrib (attr_hz), on the ROI predicted from the
 //                             previous mesh, in parallel with landmark       -> attrib mailbox
+//
+// Landmark comes first on its worker: the detector re-check while tracking runs after it, so it
+// delays neither the landmarks nor the CPU stage. A stage that is due while its worker is still
+// busy is skipped (counted in ModelStat::skipped) and tried again on the next frame.
 //
 // Each model lives on the worker of its device (CPU / GPU + QNN_GPU / NPU). When a stage needs a
 // model on another worker it hands the call to that worker and waits.
@@ -63,8 +69,9 @@ public:
     ~Pipeline();
 
     bool submit(const Frame& f);  // false: dropped (landmark worker busy)
-    // Wait until the track result for `seq` (or a later one) is published.
+    // Wait (at most timeout_s) until the track / face result for `seq` or a later one is published.
     std::optional<Stamped<TrackResult>> wait_track(long seq, double timeout_s);
+    std::optional<Stamped<FaceState>> wait_face(long seq, double timeout_s);
 
     std::optional<Stamped<TrackResult>> track() const { return track_.get(); }
     std::optional<Stamped<FaceState>> face() const { return face_.get(); }
@@ -81,10 +88,12 @@ private:
     bool due(Slot s, double t) const;
     void record(Slot s, double t, double ms);
     void publish_track(TrackResult r, const Frame& f);
-    void run_track(const Frame& f);                                  // landmark worker
-    void run_face(std::optional<FaceMesh> mesh, const Frame& f);     // CPU worker
-    void run_attrib(Roi face, const Frame& f);                       // attr worker
-    bool dispatch(Worker& w, std::function<void()> job);             // post or try_post per mode
+    void run_track(const Frame& f);                                   // landmark worker
+    void detect(const Frame& f, TrackResult& r);                      // landmark worker
+    void run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Size frame);  // CPU worker
+    void run_attrib(Roi face, const Frame& f);                        // attr worker
+    // post (lockstep) or try_post (live); a refused job counts as a skip for `slot`.
+    bool dispatch(Worker& w, Slot slot, std::function<void()> job);
 
     PipelineConfig cfg_;
     Trace* trace_;
@@ -101,15 +110,17 @@ private:
     std::optional<FaceDet> last_det_;
     std::optional<Roi> roi_;
     std::optional<FaceMesh> mesh_;
-    double mesh_t_ = -1;
+    Stamp mesh_from_;            // frame the held mesh came from
+    bool face_cleared_ = false;  // CPU stage already told there is no face
     // Held blendshapes, touched only on the CPU worker.
     std::optional<Blendshapes> blend_;
 
     Mailbox<TrackResult> track_;
     Mailbox<FaceState> face_;
     Mailbox<FaceAttrib> attrib_;
-    std::mutex track_mu_;
-    std::condition_variable track_cv_;
+    std::mutex pub_mu_;  // signals "a mailbox got a new value" to waiters
+    std::condition_variable pub_cv_;
+    void notify_published();
 
     mutable std::mutex stats_mu_;
     std::vector<ModelStat> stats_;

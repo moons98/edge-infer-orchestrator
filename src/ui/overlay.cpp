@@ -105,11 +105,11 @@ void draw_overlay(cv::Mat& img, const FrameView& v) {
     // Bottom panel: per-model device / rate / latency.
     if (v.stats) {
         int yy = img.rows - 12 - 22 * static_cast<int>(v.stats->size());
-        text(img, "model           dev      target  real   ms", {12, yy}, kGray, 0.5);
+        text(img, "model           dev      target  real   ms  skip", {12, yy}, kGray, 0.5);
         for (const auto& s : *v.stats) {
             yy += 22;
-            std::snprintf(buf, sizeof(buf), "%-14s %-8s %4.0fHz %4.0fHz %6.1f", s.name.c_str(), s.device.c_str(),
-                          s.target_hz, s.measured_hz(v.t), s.ema_ms);
+            std::snprintf(buf, sizeof(buf), "%-14s %-8s %4.0fHz %4.0fHz %6.1f %5ld", s.name.c_str(), s.device.c_str(),
+                          s.target_hz, s.measured_hz(v.t), s.ema_ms, s.skipped);
             text(img, buf, {12, yy}, kWhite, 0.5);
         }
     }

@@ -10,6 +10,7 @@
 
 #include <sched.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -41,7 +42,7 @@ struct Args {
     std::string bs_model = "face_blendshapes.tflite";
     std::string attr_model = "face_attrib_net_w8a8.tflite";
     std::string det_dev = "gpu", lm_dev = "gpu", bs_dev = "cpu", attr_dev = "htp";
-    double det_hz = 5, bs_hz = 30, attr_hz = 10;
+    double det_hz = 5, bs_hz = 30, attr_hz = 2;  // accessories rarely change
     int width = 1280, height = 720, fps = 0;  // 0 = source default (camera picks, files use their own)
     bool display = false, realtime = false, verbose = false;
     std::string out, csv, trace;
@@ -58,7 +59,7 @@ void usage() {
         "  --det-model P     path under --models, also --lm-model --bs-model --attr-model\n"
         "  --det-dev D       cpu|gpu|qnn_gpu|htp, also --lm-dev --bs-dev --attr-dev\n"
         "                    (defaults: det gpu, lm gpu, bs cpu, attr htp)\n"
-        "  --det-hz F        face detector rate (default 5), --bs-hz (30), --attr-hz (10); 0 disables bs/attr\n"
+        "  --det-hz F        face detector rate (default 5), --bs-hz (30), --attr-hz (2); 0 disables bs/attr\n"
         "  --size WxH        camera size (default 1280x720), --fps N (default: camera picks, 14 on IMX708)\n"
         "  --display         show window (Wayland)\n"
         "  --out FILE.avi    write overlay video\n"
@@ -110,6 +111,8 @@ Args parse(int argc, char** argv) {
     }
     return a;
 }
+
+constexpr double kFaceWaitS = 0.015;
 
 // "4-7" or "4,5,7". Threads created later inherit the mask.
 void pin_to_cpus(const std::string& list) {
@@ -187,32 +190,62 @@ int main(int argc, char** argv) try {
         std::fprintf(csv, "t,face,ear_l,ear_r,ear,state,closed_s,alarm,perclos,det_ran,det_n,det_score,"
                           "bs_blink_l,bs_blink_r,bs_jaw,bs_look_down_l,bs_look_down_r,bs_look_up_l,bs_look_up_r,"
                           "bs_look_in_l,bs_look_in_r,bs_look_out_l,bs_look_out_r,head_yaw,head_pitch,head_roll,"
-                          "gaze_yaw,gaze_pitch,gaze_eye,glasses,sunglasses,mask\n");
+                          "gaze_yaw,gaze_pitch,gaze_eye,glasses,sunglasses,mask,seq,mesh_seq,face_seq,attr_seq\n");
     }
     if (a.display) cv::namedWindow("dms", cv::WINDOW_AUTOSIZE);
 
     Frame frame;
     double fps = 0, last_log = -1, lat_ema = 0;
-    long frames = 0, last_seq = -1;
+    long frames = 0, last_seq = -1, face_checked = 0, face_mismatch = 0;
     const double wall0 = now_s();
     double prev_wall = wall0;
 
-    while (cap.next(frame)) {
+    // Live: a feeder thread hands frames to the pipeline, so slow drawing / encoding here never
+    // holds up inference; this thread shows whatever the landmark worker finished last.
+    // Lockstep (files): one frame at a time on this thread, every frame shown.
+    std::atomic<bool> feeding_done{false};
+    std::thread feeder;
+    if (!lockstep)
+        feeder = std::thread([&] {
+            Frame f;
+            while (cap.next(f)) pipe.submit(f);
+            feeding_done = true;
+        });
+
+    int idle_after_done = 0;
+    for (;;) {
         if (a.max_frames >= 0 && frames >= a.max_frames) break;
-        const bool accepted = pipe.submit(frame);
-        // Show each tracked frame once, on that frame's own image.
-        auto tr = accepted ? pipe.wait_track(frame.seq, 0.5) : pipe.track();
+        std::optional<Stamped<TrackResult>> tr;
+        if (lockstep) {
+            if (!cap.next(frame)) break;
+            pipe.submit(frame);
+            tr = pipe.track();
+        } else {
+            tr = pipe.wait_track(last_seq + 1, 0.1);
+            if (!tr || tr->seq <= last_seq) {
+                if (feeding_done && ++idle_after_done > 3) break;  // let the last jobs finish
+                continue;
+            }
+        }
         if (!tr || tr->seq <= last_seq) continue;
+        // Show each tracked frame once, on that frame's own image.
         last_seq = tr->seq;
         TrackResult& r = tr->value;
         const double t = tr->frame_t;
         cv::Mat& bgr = r.frame.bgr;
-        const auto fs = pipe.face();
+        // Draw head pose / gaze from the mesh being shown: give the CPU stage (a few ms after the
+        // landmarks) a short deadline, then fall back to the held result.
+        const auto fs = r.mesh && r.mesh_seq == r.frame.seq ? pipe.wait_face(r.frame.seq, kFaceWaitS) : pipe.face();
         const auto at = pipe.attrib();
         const FaceState face = fs ? fs->value : FaceState{};
         const std::optional<FaceAttrib> attrib = at ? std::optional<FaceAttrib>(at->value) : std::nullopt;
         const double lat_ms = (tr->done_wall - r.frame.wall) * 1e3;  // frame ready -> landmarks published
         lat_ema = frames == 0 ? lat_ms : 0.9 * lat_ema + 0.1 * lat_ms;
+        // Head pose / gaze must come from the mesh being shown; in lockstep always, live may lag.
+        if (r.mesh && fs && fs->value.pose) {
+            ++face_checked;
+            if (fs->seq != r.mesh_seq) ++face_mismatch;
+        }
 
         std::optional<std::array<float, 2>> ear;
         if (r.mesh) ear = eye_aspect_ratio(*r.mesh);
@@ -238,8 +271,10 @@ int main(int argc, char** argv) try {
             else std::fprintf(csv, ",,,");
             if (face.gaze) std::fprintf(csv, "%.2f,%.2f,%d,", face.gaze->yaw, face.gaze->pitch, face.gaze->eye_used);
             else std::fprintf(csv, ",,,");
-            if (attrib) std::fprintf(csv, "%.3f,%.3f,%.3f\n", attrib->glasses, attrib->sunglasses, attrib->mask);
-            else std::fprintf(csv, ",,\n");
+            if (attrib) std::fprintf(csv, "%.3f,%.3f,%.3f,", attrib->glasses, attrib->sunglasses, attrib->mask);
+            else std::fprintf(csv, ",,,");
+            // Which frame each shown result came from (equal to seq = computed on this very frame).
+            std::fprintf(csv, "%ld,%ld,%ld,%ld\n", r.frame.seq, r.mesh_seq, fs ? fs->seq : -1L, at ? at->seq : -1L);
         }
 
         const double wall = now_s();
@@ -278,25 +313,31 @@ int main(int argc, char** argv) try {
 
         if (t - last_log >= 2.0) {
             last_log = t;
-            // lag = how many frames behind the shown frame the CPU / NPU results are (sample-and-hold).
-            std::printf("t=%6.1f fps=%5.1f drop cap=%ld pipe=%ld lat=%.1fms lag bs=%ld attr=%ld eyes=%-7s ear=%s |", t, fps,
-                        cap.dropped(), pipe.dropped(), lat_ema, fs ? r.frame.seq - fs->seq : -1L,
-                        at ? r.frame.seq - at->seq : -1L, to_string(eyes.state()),
+            // age = how old each shown result's input frame is at display time (sample-and-hold).
+            auto age = [&](double frame_wall) { return (wall - frame_wall) * 1e3; };
+            std::printf("t=%6.1f fps=%5.1f drop cap=%ld pipe=%ld lat=%.1fms age lm=%.0f face=%.0f attr=%.0fms eyes=%-7s ear=%s |",
+                        t, fps, cap.dropped(), pipe.dropped(), lat_ema, age(r.frame.wall), fs ? age(fs->frame_wall) : -1.0,
+                        at ? age(at->frame_wall) : -1.0, to_string(eyes.state()),
                         ear ? std::to_string(((*ear)[0] + (*ear)[1]) / 2).substr(0, 5).c_str() : "-");
             for (const auto& s : stats)
-                if (s.runs) std::printf(" %s:%s %.1fms %.0fHz", s.name.c_str(), s.device.c_str(), s.ema_ms, s.measured_hz(t));
+                if (s.runs) std::printf(" %s:%s %.1fms %.0f/%.0fHz skip=%ld", s.name.c_str(), s.device.c_str(), s.ema_ms,
+                                        s.measured_hz(t), s.target_hz, s.skipped);
             std::printf("\n");
         }
         ++frames;
     }
 
     cap.stop();
+    if (feeder.joinable()) feeder.join();
     if (csv) std::fclose(csv);
     const double wall = now_s() - wall0;
     std::printf("done: %ld frames shown in %.1fs (%.1f fps), captured %ld (%.1f fps), dropped capture %ld pipeline %ld\n",
                 frames, wall, frames / wall, cap.captured(), cap.captured() / wall, cap.dropped(), pipe.dropped());
     for (const auto& s : pipe.stats())
-        if (s.runs) std::printf("  %-12s %-8s runs=%-5ld ema=%.2fms\n", s.name.c_str(), s.device.c_str(), s.runs, s.ema_ms);
+        if (s.runs)
+            std::printf("  %-12s %-8s runs=%-5ld skipped=%-4ld ema=%.2fms\n", s.name.c_str(), s.device.c_str(), s.runs, s.skipped,
+                        s.ema_ms);
+    std::printf("  head pose from the shown mesh: %ld/%ld frames\n", face_checked - face_mismatch, face_checked);
     if (trace.enabled()) {
         trace.write_json(a.trace);
         std::printf("trace: %s\n", a.trace.c_str());

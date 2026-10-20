@@ -101,12 +101,15 @@ std::string Pipeline::describe() const {
     return o.str();
 }
 
-bool Pipeline::dispatch(Worker& w, std::function<void()> job) {
+bool Pipeline::dispatch(Worker& w, Slot slot, std::function<void()> job) {
     if (cfg_.lockstep) {
         w.post(std::move(job));
         return true;
     }
-    return w.try_post(std::move(job));
+    if (w.try_post(std::move(job))) return true;
+    std::lock_guard<std::mutex> lk(stats_mu_);
+    ++stats_[slot].skipped;
+    return false;
 }
 
 bool Pipeline::submit(const Frame& f) {
@@ -124,50 +127,70 @@ bool Pipeline::submit(const Frame& f) {
     return false;
 }
 
-std::optional<Stamped<TrackResult>> Pipeline::wait_track(long seq, double timeout_s) {
-    std::unique_lock<std::mutex> lk(track_mu_);
-    track_cv_.wait_for(lk, std::chrono::duration<double>(timeout_s), [&] {
-        const auto r = track_.get();
+namespace {
+template <class T>
+std::optional<Stamped<T>> wait_for_seq(const Mailbox<T>& box, long seq, double timeout_s, std::mutex& mu,
+                                       std::condition_variable& cv) {
+    std::unique_lock<std::mutex> lk(mu);
+    cv.wait_for(lk, std::chrono::duration<double>(timeout_s), [&] {
+        const auto r = box.get();
         return r && r->seq >= seq;
     });
-    return track_.get();
+    return box.get();
+}
+}  // namespace
+
+std::optional<Stamped<TrackResult>> Pipeline::wait_track(long seq, double timeout_s) {
+    return wait_for_seq(track_, seq, timeout_s, pub_mu_, pub_cv_);
+}
+
+std::optional<Stamped<FaceState>> Pipeline::wait_face(long seq, double timeout_s) {
+    return wait_for_seq(face_, seq, timeout_s, pub_mu_, pub_cv_);
+}
+
+void Pipeline::notify_published() {
+    { std::lock_guard<std::mutex> lk(pub_mu_); }  // a waiter between its check and its sleep cannot miss this
+    pub_cv_.notify_all();
 }
 
 void Pipeline::publish_track(TrackResult r, const Frame& f) {
-    track_.put(std::move(r), f.t, f.seq, Trace::now());
-    { std::lock_guard<std::mutex> lk(track_mu_); }
-    track_cv_.notify_all();
+    track_.put(std::move(r), f.stamp(), Trace::now());
+    notify_published();
+}
+
+void Pipeline::detect(const Frame& f, TrackResult& r) {
+    std::vector<FaceDet> dets;
+    det_w_->run_sync([&] {
+        TraceScope ts(trace_, det_w_->name(), "blazeface", f.seq);
+        dets = det_->run(f.rgb);
+    });
+    record(DET, f.t, det_->last_ms());
+    r.det_ran = true;
+    r.det_n = static_cast<int>(dets.size());
+    if (!dets.empty()) {
+        last_det_ = dets[0];
+        if (!roi_) roi_ = FaceLandmarker::roi_from_detection(*last_det_);
+    } else {
+        last_det_.reset();
+    }
 }
 
 void Pipeline::run_track(const Frame& f) {
     const double t = f.t;
     TrackResult r;
-    // Detector: re-acquire immediately when tracking is lost, otherwise re-check at det_hz.
-    if (!roi_ || due(DET, t)) {
-        std::vector<FaceDet> dets;
-        det_w_->run_sync([&] {
-            TraceScope ts(trace_, det_w_->name(), "blazeface", f.seq);
-            dets = det_->run(f.rgb);
-        });
-        record(DET, t, det_->last_ms());
-        r.det_ran = true;
-        r.det_n = static_cast<int>(dets.size());
-        if (!dets.empty()) {
-            last_det_ = dets[0];
-            if (!roi_) roi_ = FaceLandmarker::roi_from_detection(*last_det_);
-        } else {
-            last_det_.reset();
-        }
-    }
+    const bool tracking = roi_.has_value();
+    if (!tracking) detect(f, r);  // lost: find the face before anything else
+
     // face_attrib takes the same predicted ROI the landmark model is about to use, so the NPU runs
     // alongside the GPU instead of waiting for this frame's mesh.
     if (attr_ && roi_ && due(ATTR, t)) {
         Roi face = *roi_;
         face.width *= kAttrRoiScale;
         face.height *= kAttrRoiScale;
-        dispatch(*attr_w_, [this, face, f] { run_attrib(face, f); });
+        dispatch(*attr_w_, ATTR, [this, face, f] { run_attrib(face, f); });
     }
     // Landmarks whenever there is a ROI; the mesh gives the next frame's ROI.
+    bool fresh = false;
     if (roi_) {
         FaceMesh m;
         lm_w_->run_sync([&] {
@@ -177,44 +200,56 @@ void Pipeline::run_track(const Frame& f) {
         record(LM, t, lm_->last_ms());
         if (m.score >= kLmScoreMin) {
             mesh_ = std::move(m);
-            mesh_t_ = t;
+            mesh_from_ = f.stamp();
             roi_ = FaceLandmarker::roi_from_mesh(*mesh_);
+            fresh = true;
         } else {
             roi_.reset();
         }
     }
-    if (mesh_ && t - mesh_t_ > kMeshStaleS) mesh_.reset();
+    if (mesh_ && t - mesh_from_.t > kMeshStaleS) mesh_.reset();
 
-    // The CPU stage needs this frame's mesh (blendshapes and PnP must match the landmarks).
-    dispatch(*cpu_w_, [this, mesh = mesh_, f] { run_face(mesh, f); });
+    // CPU stage on new meshes only, stamped with the mesh's own frame (blendshapes and PnP must
+    // match the landmarks). A held mesh would give the same result again, so it is not re-sent.
+    if (fresh) {
+        if (dispatch(*cpu_w_, BS, [this, mesh = mesh_, from = mesh_from_, size = f.rgb.size()] { run_face(mesh, from, size); }))
+            face_cleared_ = false;
+    } else if (!mesh_ && !face_cleared_) {
+        face_cleared_ = dispatch(*cpu_w_, BS, [this, from = f.stamp()] { run_face(std::nullopt, from, {}); });
+    }
     if (!mesh_) attrib_.clear();
+
+    // Detector re-check while tracking, after the landmarks so it does not delay them.
+    if (tracking && due(DET, t)) detect(f, r);
 
     r.frame = f;
     r.det = last_det_;
     r.roi = roi_;
     r.mesh = mesh_;
+    r.mesh_seq = mesh_ ? mesh_from_.seq : -1;
     publish_track(std::move(r), f);
 }
 
-void Pipeline::run_face(std::optional<FaceMesh> mesh, const Frame& f) {
+void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Size frame) {
     FaceState s;
     if (!mesh) {
         blend_.reset();
-        face_.put(s, f.t, f.seq, Trace::now());
+        face_.put(s, from, Trace::now());
+        notify_published();
         return;
     }
-    if (bs_ && due(BS, f.t)) {
+    if (bs_ && due(BS, from.t)) {
         Blendshapes b;
         bs_w_->run_sync([&] {
-            TraceScope ts(trace_, bs_w_->name(), "blendshape", f.seq);
+            TraceScope ts(trace_, bs_w_->name(), "blendshape", from.seq);
             b = bs_->run(*mesh);
         });
-        record(BS, f.t, bs_->last_ms());
+        record(BS, from.t, bs_->last_ms());
         blend_ = b;
     }
     {
-        TraceScope ts(trace_, cpu_w_->name(), "pnp+gaze", f.seq);
-        const HeadPose hp = pnp_.estimate(*mesh, f.rgb.size());
+        TraceScope ts(trace_, cpu_w_->name(), "pnp+gaze", from.seq);
+        const HeadPose hp = pnp_.estimate(*mesh, frame);
         if (hp.valid) s.pose = hp;
         if (s.pose && blend_) {
             const FusedGaze g = fuse_gaze(*s.pose, *blend_, *mesh);
@@ -222,7 +257,8 @@ void Pipeline::run_face(std::optional<FaceMesh> mesh, const Frame& f) {
         }
     }
     s.blend = blend_;
-    face_.put(std::move(s), f.t, f.seq, Trace::now());
+    face_.put(std::move(s), from, Trace::now());
+    notify_published();
 }
 
 void Pipeline::run_attrib(Roi face, const Frame& f) {
@@ -232,7 +268,7 @@ void Pipeline::run_attrib(Roi face, const Frame& f) {
         a = attr_->run(f.rgb, face);
     }
     record(ATTR, f.t, attr_->last_ms());
-    attrib_.put(a, f.t, f.seq, Trace::now());
+    attrib_.put(a, f.stamp(), Trace::now());
 }
 
 }  // namespace dms

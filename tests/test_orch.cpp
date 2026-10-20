@@ -90,8 +90,8 @@ int main() {
     {
         Mailbox<int> m;
         check(!m.get(), "empty mailbox has no value");
-        m.put(1, 0.10, 3, 0);
-        m.put(2, 0.20, 6, 0);
+        m.put(1, {0.10, 3, 0}, 0);
+        m.put(2, {0.20, 6, 0}, 0);
         const auto v = m.get();
         check(v && v->value == 2 && v->seq == 6 && v->frame_t == 0.20, "mailbox keeps only the newest value with its stamp");
         m.clear();
@@ -101,7 +101,7 @@ int main() {
         Mailbox<long> m;
         Worker writer("writer");
         writer.post([&] {
-            for (long i = 0; i < 20000; ++i) m.put(i, i * 1e-3, i, 0);
+            for (long i = 0; i < 20000; ++i) m.put(i, {i * 1e-3, i, 0}, 0);
         });
         bool consistent = true;
         for (int i = 0; i < 20000; ++i)
