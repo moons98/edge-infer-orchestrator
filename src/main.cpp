@@ -123,6 +123,10 @@ Args parse(int argc, char** argv) {
 }
 
 constexpr double kFaceWaitS = 0.015;
+// Results older than this (source time, input frame -> shown frame) are not used for judgement.
+// Head pose / gaze come every frame; face_attrib runs at 2 Hz.
+constexpr double kFaceMaxAgeS = 0.2;
+constexpr double kAttribMaxAgeS = 1.5;
 
 // Thread placement. QCS6490: 0-3 Cortex-A55, 4-6 A78, 7 A78 prime.
 // Measured (30 fps camera + overlay/recording, p50/p99 frame->landmarks):
@@ -274,8 +278,13 @@ int main(int argc, char** argv) try {
         DmsInput din;
         din.t = t;
         din.face = r.mesh.has_value();
+        // Only fresh signals: a mesh held after losing the face gives no EAR (the eye state's own
+        // grace covers the gap), and stale head pose / gaze / face_attrib results are dropped.
+        const bool mesh_fresh = r.mesh && r.mesh_seq == r.frame.seq;
+        const bool face_valid = fs && t - fs->frame_t <= kFaceMaxAgeS;
+        if (!mesh_fresh) ear.reset();
         // EAR of the eyes the head yaw allows (the far eye is foreshortened when turned).
-        if (ear && fs && fs->seq == r.mesh_seq) {
+        if (ear && face_valid && fs->seq == r.mesh_seq) {
             switch (face.eye_use) {
                 case EyeUse::BOTH: din.ear = ((*ear)[0] + (*ear)[1]) / 2; break;
                 case EyeUse::IMG_LEFT: din.ear = (*ear)[0]; break;
@@ -285,9 +294,10 @@ int main(int argc, char** argv) try {
         } else if (ear) {
             din.ear = ((*ear)[0] + (*ear)[1]) / 2;  // no head pose for this mesh yet
         }
-        if (face.gaze) din.gaze = Angles{face.gaze->yaw, face.gaze->pitch};
-        if (face.pose) din.head = Angles{face.pose->yaw, face.pose->pitch};
-        if (attrib) din.attrib = AccessoryProbs{attrib->glasses, attrib->sunglasses, attrib->mask};
+        if (face_valid && face.gaze) din.gaze = Angles{face.gaze->yaw, face.gaze->pitch};
+        if (face_valid && face.pose) din.head = Angles{face.pose->yaw, face.pose->pitch};
+        if (attrib && t - at->frame_t <= kAttribMaxAgeS)
+            din.attrib = AccessoryProbs{attrib->glasses, attrib->sunglasses, attrib->mask};
         for (const auto& e : dms.update(din))
             std::printf("EVENT t=%.2f %s %s\n", e.t, to_string(e.alert), e.on ? "on" : "off");
         const EyeStateMachine& eyes = dms.eyes();

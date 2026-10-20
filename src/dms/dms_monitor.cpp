@@ -25,7 +25,8 @@ DmsMonitor::DmsMonitor(DmsConfig cfg)
 void DmsMonitor::reset() {
     accessories_.reset();
     eyes_ = EyeStateMachine(cfg_.eyes);
-    base_.reset();
+    // The baseline is kept: it mostly reflects where the camera sits, and losing it makes a driver
+    // who comes back looking down read as asleep (head-down needs the baseline).
     distraction_.reset();
     eye_note_ = EyeNote::NONE;
     show_gaze_ = false;

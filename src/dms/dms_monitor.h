@@ -38,7 +38,7 @@ struct DmsConfig {
 };
 
 // All judgement in one place, fed once per shown frame. Runs only while the driver is present;
-// leaving resets everything (the next driver gets a fresh calibration).
+// leaving resets everything except the road baseline (recalibrate() starts it over).
 class DmsMonitor {
 public:
     explicit DmsMonitor(DmsConfig cfg = {});
@@ -51,6 +51,7 @@ public:
     const EyeStateMachine& eyes() const { return eyes_; }
     EyeNote eye_note() const { return eye_note_; }
     const Baseline& baseline() const { return base_; }
+    void recalibrate() { base_.reset(); }
     const DistractionMonitor& distraction() const { return distraction_; }
     const AccessoryMonitor& accessories() const { return accessories_; }
     const AlertManager& alerts() const { return alerts_; }
