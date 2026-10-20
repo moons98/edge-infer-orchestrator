@@ -8,12 +8,11 @@
 //
 // Each stage publishes its latest result; the main thread reads whatever is newest.
 
-#include <sched.h>
-
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -26,6 +25,7 @@
 #include "dms/eye_state.h"
 #include "io/capture.h"
 #include "io/frame_source.h"
+#include "orch/affinity.h"
 #include "orch/pipeline.h"
 #include "orch/trace.h"
 #include "ui/overlay.h"
@@ -47,7 +47,8 @@ struct Args {
     bool display = false, realtime = false, verbose = false;
     std::string out, csv, trace;
     std::string cache = "cache";  // compiled delegate caches (git-ignored)
-    std::string cpus = "4-7";  // QCS6490: 0-3 Cortex-A55, 4-6 A78, 7 A78 prime
+    std::string layout = "big";
+    bool rt = true;
     long max_frames = -1;
     double alarm_s = 10.0;
 };
@@ -67,7 +68,9 @@ void usage() {
         "  --csv FILE.csv    per-frame log (EAR, eye state, head pose, gaze, attrib)\n"
         "  --trace FILE.json per-job timeline of every worker (open in ui.perfetto.dev)\n"
         "  --cache DIR       delegate cache dir (default cache; \"\" = compile every start)\n"
-        "  --cpus LIST       pin all threads to these cores (default 4-7, the big cores; \"\" = no pinning)\n"
+        "  --layout L        thread placement: big (default, every thread on cores 4-7) | none\n"
+        "  --no-rt           keep capture and workers on the normal scheduler (default: SCHED_FIFO when\n"
+        "                    allowed; needs CAP_SYS_NICE, scripts/board.sh build sets it)\n"
         "  --realtime        pace file input at its native fps and drop frames like a camera\n"
         "  --max-frames N    stop after N frames\n"
         "  --alarm-s S       eyes-closed seconds before alarm (default 10)\n"
@@ -103,7 +106,8 @@ Args parse(int argc, char** argv) {
         else if (k == "--out") a.out = need(i);
         else if (k == "--csv") a.csv = need(i);
         else if (k == "--trace") a.trace = need(i);
-        else if (k == "--cpus") a.cpus = need(i);
+        else if (k == "--layout") a.layout = need(i);
+        else if (k == "--no-rt") a.rt = false;
         else if (k == "--cache") a.cache = need(i);
         else if (k == "--realtime") a.realtime = true;
         else if (k == "--max-frames") a.max_frames = std::stol(need(i));
@@ -117,25 +121,31 @@ Args parse(int argc, char** argv) {
 
 constexpr double kFaceWaitS = 0.015;
 
-// "4-7" or "4,5,7". Threads created later inherit the mask.
-void pin_to_cpus(const std::string& list) {
-    if (list.empty()) return;
-    cpu_set_t set;
-    CPU_ZERO(&set);
-    size_t i = 0;
-    while (i < list.size()) {
-        int a = 0, b = 0, n = 0;
-        if (std::sscanf(list.c_str() + i, "%d-%d%n", &a, &b, &n) == 2) {
-        } else if (std::sscanf(list.c_str() + i, "%d%n", &a, &n) == 1) {
-            b = a;
-        } else {
-            throw std::invalid_argument("bad --cpus " + list);
-        }
-        for (int c = a; c <= b; ++c) CPU_SET(c, &set);
-        i += n;
-        if (i < list.size() && list[i] == ',') ++i;
+// Thread placement. QCS6490: 0-3 Cortex-A55, 4-6 A78, 7 A78 prime.
+// Measured (30 fps camera + overlay/recording, p50/p99 frame->landmarks):
+//   unpinned 17.4/26.4 ms; big cores 7.1/13.8; big + SCHED_FIFO 6.2/9.4 (with all 8 cores
+//   saturated by stress-ng: 12.5/23.7 -> 5.5/13.2, blendshapes p99 187 -> 3.1 ms).
+//   Moving display/output to the A55s makes overlay + encode 105 ms (9 fps), so it stays big.
+struct Layout {
+    Placement main, capture;  // main = display / output / logs (and the feeder it starts)
+    std::map<std::string, Placement> workers;
+};
+
+Layout make_layout(const std::string& name, bool rt) {
+    Layout l;
+    const auto big = parse_cpus("4-7");
+    if (name == "big") {
+        l.main.cpus = big;  // inherited by every thread started later
+    } else if (name != "none") {
+        throw std::invalid_argument("unknown --layout " + name);
     }
-    if (sched_setaffinity(0, sizeof(set), &set) != 0) throw std::runtime_error("sched_setaffinity failed for --cpus " + list);
+    if (rt) {
+        l.capture.rt_prio = 1;
+        l.workers["CPU"].rt_prio = 2;
+        l.workers["GPU"].rt_prio = 3;  // landmark feeds everything else
+        l.workers["NPU"].rt_prio = 3;
+    }
+    return l;
 }
 
 double now_s() {
@@ -149,7 +159,8 @@ int main(int argc, char** argv) try {
     const Args a = parse(argc, argv);
     // Before any thread starts: the workers sleep between jobs, and unpinned they tend to wake
     // on the little cores (measured: landmark 4.5 ms on 4-7, 8.4 ms on 0-3, 7.5 ms unpinned).
-    pin_to_cpus(a.cpus);
+    const Layout layout = make_layout(a.layout, a.rt);
+    if (const std::string err = apply_to_this_thread(layout.main); !err.empty()) std::printf("main placement: %s\n", err.c_str());
     auto path = [&](const std::string& p) { return p.empty() || p[0] == '/' ? p : a.models + "/" + p; };
 
     auto source = FrameSource::open(a.source, a.width, a.height, a.fps);
@@ -171,6 +182,7 @@ int main(int argc, char** argv) try {
     pc.attr_hz = a.attr_hz;
     pc.lm_hz = source->fps();
     pc.lockstep = lockstep;
+    pc.placement = layout.workers;
 
     std::printf("loading models...\n");
     const double t_load = now_s();
@@ -179,7 +191,7 @@ int main(int argc, char** argv) try {
     Pipeline pipe(pc, &trace);
     std::printf("models loaded in %.1fs\n%s", now_s() - t_load, pipe.describe().c_str());
 
-    CaptureThread cap(std::move(source), a.realtime);
+    CaptureThread cap(std::move(source), a.realtime, layout.capture);
     const FrameSource* src = &cap.source();
 
     EyeStateConfig ecfg;

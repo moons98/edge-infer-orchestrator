@@ -12,6 +12,7 @@
 #include "io/capture.h"
 #include "models/face_models.h"
 #include "models/head_pose.h"
+#include "orch/affinity.h"
 #include "orch/mailbox.h"
 #include "orch/model_stat.h"
 #include "orch/trace.h"
@@ -29,6 +30,9 @@ struct PipelineConfig {
     // false: submit() never waits; a frame is skipped when the landmark worker is still busy,
     //        and later stages are skipped when their worker is busy (live camera).
     bool lockstep = false;
+    // Thread placement per worker ("CPU", "GPU", "NPU"), applied before the models load so the
+    // threads a delegate starts (XNNPACK pool, ...) inherit it.
+    std::map<std::string, Placement> placement;
 };
 
 // Landmark-worker output, one per processed frame.
@@ -123,6 +127,7 @@ private:
     void notify_published();
 
     std::vector<std::string> load_info_;  // per slot, for describe()
+    std::string place_info_;
 
     mutable std::mutex stats_mu_;
     std::vector<ModelStat> stats_;

@@ -24,7 +24,8 @@ add_library(dms_logic STATIC
   src/dms/eye_state.cpp
   src/orch/worker.cpp
   src/orch/trace.cpp
-  src/orch/model_stat.cpp)
+  src/orch/model_stat.cpp
+  src/orch/affinity.cpp)
 target_include_directories(dms_logic PUBLIC src)
 target_link_libraries(dms_logic PUBLIC Threads::Threads)
 

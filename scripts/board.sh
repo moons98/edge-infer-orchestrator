@@ -16,6 +16,8 @@ sync() {
 build() {
   sync
   ssh "$BOARD" "cd $REMOTE && cmake -S . -B build -DCMAKE_BUILD_TYPE=Release > /dev/null && cmake --build build -j8 2>&1 | grep -E 'error|warning|Error' ; test -x build/dms"
+  # SCHED_FIFO for the capture thread and workers (dms falls back to normal priority without it).
+  ssh "$BOARD" "cd $REMOTE && (sudo -n setcap cap_sys_nice+ep build/dms 2>/dev/null || echo 'setcap failed: dms runs without real-time priority')"
 }
 remote() {
   # Wayland session of the logged-in desktop user, so --display works over ssh.

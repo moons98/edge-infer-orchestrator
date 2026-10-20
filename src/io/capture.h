@@ -8,6 +8,7 @@
 #include <opencv2/core.hpp>
 
 #include "io/frame_source.h"
+#include "orch/affinity.h"
 #include "orch/mailbox.h"
 
 namespace dms {
@@ -28,7 +29,8 @@ struct Frame {
 // With `realtime`, a non-live source is paced at its nominal fps (simulates a camera).
 class CaptureThread {
 public:
-    CaptureThread(std::unique_ptr<FrameSource> src, bool realtime);
+    CaptureThread(std::unique_ptr<FrameSource> src, bool realtime, Placement place = {});
+    std::string place_error() const;  // "" = applied (or nothing to apply); set once the thread started
     ~CaptureThread();
     CaptureThread(const CaptureThread&) = delete;
     CaptureThread& operator=(const CaptureThread&) = delete;
@@ -46,6 +48,8 @@ private:
 
     std::unique_ptr<FrameSource> src_;
     const bool latest_only_, pace_;
+    const Placement place_;
+    std::string place_err_;
     std::thread th_;
     mutable std::mutex mu_;
     std::condition_variable cv_;

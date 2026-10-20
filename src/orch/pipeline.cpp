@@ -29,10 +29,21 @@ const char* worker_key(Device d) {
 }  // namespace
 
 Pipeline::Pipeline(const PipelineConfig& cfg, Trace* trace) : cfg_(cfg), trace_(trace) {
-    worker_for(Device::CPU);  // the face stage (PnP, gaze) always runs on the CPU worker
+    cpu_w_ = &worker_for(Device::CPU);  // the face stage (PnP, gaze) always runs on the CPU worker
     det_w_ = &worker_for(cfg.det_dev);
     lm_w_ = &worker_for(cfg.lm_dev);
-    cpu_w_ = &worker_for(Device::CPU);
+    const bool use_bs = !cfg.bs_model.empty() && cfg.bs_hz > 0, use_attr = !cfg.attr_model.empty() && cfg.attr_hz > 0;
+    if (use_bs) bs_w_ = &worker_for(cfg.bs_dev);
+    if (use_attr) attr_w_ = &worker_for(cfg.attr_dev);
+    for (auto& [name, w] : workers_) {
+        const auto it = cfg.placement.find(name);
+        if (it == cfg.placement.end()) continue;
+        std::string err;
+        w->run_sync([&] { err = apply_to_this_thread(it->second); });
+        place_info_ += "  " + name + " worker: cpus " + (it->second.cpus.empty() ? "inherited" : format_cpus(it->second.cpus)) +
+                       (it->second.rt_prio ? ", SCHED_FIFO " + std::to_string(it->second.rt_prio) : "") +
+                       (err.empty() ? "" : "  (not applied: " + err + ")") + "\n";
+    }
 
     // Create (and warm up) each model on the thread that will invoke it. Workers load in parallel;
     // models sharing a worker load one after another.
@@ -57,15 +68,13 @@ Pipeline::Pipeline(const PipelineConfig& cfg, Trace* trace) : cfg_(cfg), trace_(
         lm_ = std::make_unique<FaceLandmarker>(cfg_.lm_model, cfg_.lm_dev);
         return lm_->model();
     });
-    if (!cfg.bs_model.empty() && cfg.bs_hz > 0) {
-        bs_w_ = &worker_for(cfg.bs_dev);
+    if (use_bs) {
         load(*bs_w_, BS, [&]() -> TfliteModel& {
             bs_ = std::make_unique<FaceBlendshapes>(cfg_.bs_model, cfg_.bs_dev);
             return bs_->model();
         });
     }
-    if (!cfg.attr_model.empty() && cfg.attr_hz > 0) {
-        attr_w_ = &worker_for(cfg.attr_dev);
+    if (use_attr) {
         load(*attr_w_, ATTR, [&]() -> TfliteModel& {
             attr_ = std::make_unique<FaceAttribNet>(cfg_.attr_model, cfg_.attr_dev);
             return attr_->model();
@@ -136,7 +145,7 @@ std::string Pipeline::describe() const {
     line("landmark   ", cfg_.lm_dev, lm_w_, LM);
     line("blendshape ", cfg_.bs_dev, bs_w_, BS);
     line("face_attrib", cfg_.attr_dev, attr_w_, ATTR);
-    o << "  pnp+gaze    -> CPU worker\n";
+    o << "  pnp+gaze    -> CPU worker\n" << place_info_;
     o << "  mode: " << (cfg_.lockstep ? "lockstep (every frame, deterministic)" : "live (skip when busy)") << "\n";
     return o.str();
 }
@@ -194,7 +203,9 @@ void Pipeline::notify_published() {
 }
 
 void Pipeline::publish_track(TrackResult r, const Frame& f) {
-    track_.put(std::move(r), f.stamp(), Trace::now());
+    const double now = Trace::now();
+    track_.put(std::move(r), f.stamp(), now);
+    if (trace_) trace_->add("e2e", "frame->landmarks", f.wall, now, f.seq);
     notify_published();
 }
 

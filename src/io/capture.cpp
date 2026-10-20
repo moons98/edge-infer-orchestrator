@@ -6,8 +6,8 @@
 
 namespace dms {
 
-CaptureThread::CaptureThread(std::unique_ptr<FrameSource> src, bool realtime)
-    : src_(std::move(src)), latest_only_(src_->is_live() || realtime), pace_(realtime && !src_->is_live()) {
+CaptureThread::CaptureThread(std::unique_ptr<FrameSource> src, bool realtime, Placement place)
+    : src_(std::move(src)), latest_only_(src_->is_live() || realtime), pace_(realtime && !src_->is_live()), place_(std::move(place)) {
     th_ = std::thread(&CaptureThread::run, this);
 }
 
@@ -24,6 +24,10 @@ void CaptureThread::stop() {
 
 void CaptureThread::run() {
     using clock = std::chrono::steady_clock;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        place_err_ = apply_to_this_thread(place_);
+    }
     const auto start = clock::now();
     for (long seq = 0;; ++seq) {
         Frame f;
@@ -57,6 +61,11 @@ bool CaptureThread::next(Frame& out) {
     lk.unlock();
     cv_.notify_all();  // file mode: let the reader decode the next frame
     return true;
+}
+
+std::string CaptureThread::place_error() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return place_err_;
 }
 
 long CaptureThread::captured() const {
