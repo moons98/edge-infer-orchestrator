@@ -34,6 +34,13 @@ struct PipelineConfig {
     // Thread placement per worker ("CPU", "GPU", "NPU"), applied before the models load so the
     // threads a delegate starts (XNNPACK pool, ...) inherit it.
     std::map<std::string, Placement> placement;
+
+    float landmark_min_score = 0.5f;  // landmark presence below this = tracking lost
+    double mesh_hold_s = 0.3;         // keep showing the last mesh this long after losing the face
+    EyeSelectConfig eye_select;
+    // Tuned on my_video / my_video2 (frame-to-frame jitter vs lag during head turns):
+    // head -71..-86% jitter at 33-50 ms lag, gaze -69..-79% at 33-50 ms (tools/euro_tune.py).
+    OneEuroConfig filter_head{0.5, 0.03}, filter_gaze{0.5, 0.01};
 };
 
 // Landmark-worker output, one per processed frame.
@@ -123,10 +130,7 @@ private:
     // Held blendshapes and the eye choice, touched only on the CPU worker.
     std::optional<Blendshapes> blend_;
     EyeSelector eye_sel_;
-    // Tuned on my_video / my_video2 (frame-to-frame jitter vs lag during head turns):
-    // head -71..-86% jitter at 33-50 ms lag, gaze -69..-79% at 33-50 ms.
-    OneEuro f_head_yaw_{{0.5, 0.03}}, f_head_pitch_{{0.5, 0.03}}, f_head_roll_{{0.5, 0.03}};
-    OneEuro f_gaze_yaw_{{0.5, 0.01}}, f_gaze_pitch_{{0.5, 0.01}};
+    OneEuro f_head_yaw_, f_head_pitch_, f_head_roll_, f_gaze_yaw_, f_gaze_pitch_;
 
     Mailbox<TrackResult> track_;
     Mailbox<FaceState> face_;

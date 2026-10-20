@@ -29,10 +29,12 @@ src/
            capture          capture thread, keeps the newest frame
            recorder         overlay video encoding on its own thread
   ui/      overlay          drawing
+  app/     config           settings: YAML file + command-line overrides
   main.cpp                  CLI, eye state machine, overlay / display / logs
 tests/     unit tests: eye state machine, DMS judgement logic, workers / mailbox
 scripts/   board.sh         sync / build / run on the board; fetch_models.sh
 tools/     bench_devices.sh per-device latency (on the board), prep_video.py, ear_separation.py
+config/    dms.yaml (defaults), all_cpu.yaml (placement comparison)
 models/    downloaded models (git-ignored)
 ```
 
@@ -73,6 +75,15 @@ sets it with `sudo setcap`; `--no-rt` turns it off).
 With `--display`: `d` toggles the debug overlay (mesh, ROI, head axes, raw numbers), `p` the
 performance panel, `c` recalibrates the road baseline, `q` / Esc quits. `--out` records the same
 overlay on its own thread.
+
+Settings (model files and devices, rates, thread placement, thresholds, alarm times, filter
+parameters) live in [config/dms.yaml](config/dms.yaml), read at start. Flags override it, and
+`--set path=value` overrides any single key; `--print-config` shows what is in effect:
+
+```bash
+./build/dms --config config/all_cpu.yaml --source media/clip.avi --realtime   # every model on the CPU
+./build/dms --set eyes/alarm_s=2.5 --set distraction/alarm_s=4 --source usb --display
+```
 
 `./build/dms --help` lists every option: model paths and devices (`--det-dev gpu`, `--attr-dev htp`, ...),
 per-model rates (`--det-hz`, `--bs-hz`, `--attr-hz`), `--realtime` to play files at their own frame rate,

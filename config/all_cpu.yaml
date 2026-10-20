@@ -1,0 +1,12 @@
+%YAML:1.0
+---
+# Every model on the CPU (XNNPACK), for comparing against the default GPU / NPU placement:
+#   ./build/dms --config config/all_cpu.yaml ...
+# face_attrib w8a8 runs on the CPU too, ~54 ms per run (1.7 ms on the NPU).
+models:
+  blazeface:
+    device: "cpu"
+  landmark:
+    device: "cpu"
+  face_attrib:
+    device: "cpu"

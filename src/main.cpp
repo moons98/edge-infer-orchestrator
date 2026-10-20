@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -22,6 +23,7 @@
 #include <opencv2/imgproc.hpp>
 #include <opencv2/videoio.hpp>
 
+#include "app/config.h"
 #include "dms/dms_monitor.h"
 #include "io/capture.h"
 #include "io/frame_source.h"
@@ -35,56 +37,60 @@ using namespace dms;
 
 namespace {
 
+// Per-run options. Everything tunable lives in AppConfig (config file, then the flags below).
 struct Args {
     std::string source = "cam";
-    std::string models = "models";  // filled by scripts/fetch_models.sh
-    std::string det_model = "face_detector.tflite";
-    std::string lm_model = "face_landmarks_detector.tflite";
-    std::string bs_model = "face_blendshapes.tflite";
-    std::string attr_model = "face_attrib_net_w8a8.tflite";
-    std::string det_dev = "gpu", lm_dev = "gpu", bs_dev = "cpu", attr_dev = "htp";
-    double det_hz = 5, bs_hz = 30, attr_hz = 2;  // accessories rarely change
     int width = 1280, height = 720, fps = 0;  // 0 = source default (camera picks, files use their own)
-    bool display = false, realtime = false, verbose = false, debug = false, perf = true;
+    bool display = false, realtime = false, verbose = false, debug = false, perf = true, print_config = false;
     std::string out, csv, trace;
-    std::string cache = "cache";  // compiled delegate caches (git-ignored)
-    std::string layout = "big";
-    bool rt = true;
     long max_frames = -1;
-    double alarm_s = 3.0;
-    double distract_s = 3.5;
+    AppConfig cfg;
 };
+
+constexpr const char* kDefaultConfig = "config/dms.yaml";
 
 void usage() {
     std::puts(
         "usage: dms [options]\n"
         "  --source S        cam[:N] (MIPI) | usb[:/dev/videoN] (UVC) | gst:<pipeline> | video file | image (default cam)\n"
-        "  --models DIR      model root (default models, see scripts/fetch_models.sh)\n"
+        "  --config FILE     settings (default config/dms.yaml when it exists); --print-config shows the result\n"
+        "  --set PATH=VALUE  override one setting, e.g. --set eyes/alarm_s=2.5 (repeatable)\n"
+        "  --models DIR      model root (models/dir)\n"
         "  --det-model P     path under --models, also --lm-model --bs-model --attr-model\n"
         "  --det-dev D       cpu|gpu|qnn_gpu|htp, also --lm-dev --bs-dev --attr-dev\n"
-        "                    (defaults: det gpu, lm gpu, bs cpu, attr htp)\n"
-        "  --det-hz F        face detector rate (default 5), --bs-hz (30), --attr-hz (2); 0 disables bs/attr\n"
+        "  --det-hz F        face detector re-check rate, also --bs-hz --attr-hz; 0 disables bs / attr\n"
+        "  --alarm-s S       eyes-closed seconds before the drowsiness alarm (eyes/alarm_s)\n"
+        "  --distract-s S    off-road seconds before the distraction alarm (distraction/alarm_s, Euro NCAP 3-4)\n"
+        "  --layout L        thread placement: big (every thread on cores 4-7) | none\n"
+        "  --no-rt           keep capture and workers on the normal scheduler (default: SCHED_FIFO when\n"
+        "                    allowed; needs CAP_SYS_NICE, scripts/board.sh build sets it)\n"
+        "  --cache DIR       delegate cache dir (\"\" = compile every start)\n"
         "  --size WxH        camera size (default 1280x720), --fps N (default: camera picks, 14 on IMX708)\n"
         "  --display         show window (Wayland). Keys: d debug overlay, p performance panel,\n"
         "                    c recalibrate the road baseline, q / Esc quit\n"
         "  --debug           start with the debug overlay (mesh, ROI, head axes, raw numbers)\n"
         "  --no-perf         start without the performance panel\n"
         "  --out FILE.avi    write overlay video\n"
-        "  --csv FILE.csv    per-frame log (EAR, eye state, head pose, gaze, attrib)\n"
+        "  --csv FILE.csv    per-frame log (EAR, eye state, head pose, gaze, attrib, judgement)\n"
         "  --trace FILE.json per-job timeline of every worker (open in ui.perfetto.dev)\n"
-        "  --cache DIR       delegate cache dir (default cache; \"\" = compile every start)\n"
-        "  --layout L        thread placement: big (default, every thread on cores 4-7) | none\n"
-        "  --no-rt           keep capture and workers on the normal scheduler (default: SCHED_FIFO when\n"
-        "                    allowed; needs CAP_SYS_NICE, scripts/board.sh build sets it)\n"
         "  --realtime        pace file input at its native fps and drop frames like a camera\n"
         "  --max-frames N    stop after N frames\n"
-        "  --alarm-s S       eyes-closed seconds before the drowsiness alarm (default 3)\n"
-        "  --distract-s S    off-road seconds before the distraction alarm (default 3.5, Euro NCAP 3-4)\n"
         "  --verbose         print model tensor info");
 }
 
 Args parse(int argc, char** argv) {
     Args a;
+    // The config file first (wherever --config appears), then every flag on top of it.
+    std::string config = kDefaultConfig;
+    bool explicit_config = false;
+    for (int i = 1; i + 1 < argc; ++i)
+        if (std::string(argv[i]) == "--config") config = argv[i + 1], explicit_config = true;
+    if (!config.empty() && (explicit_config || std::ifstream(config).good())) {
+        for (const auto& w : load_config(config, a.cfg)) std::fprintf(stderr, "warning: %s\n", w.c_str());
+        std::printf("config: %s\n", config.c_str());
+    }
+
+    AppConfig& c = a.cfg;
     auto need = [&](int& i) -> std::string {
         if (i + 1 >= argc) throw std::invalid_argument(std::string("missing value for ") + argv[i]);
         return argv[++i];
@@ -92,18 +98,26 @@ Args parse(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         const std::string k = argv[i];
         if (k == "--source") a.source = need(i);
-        else if (k == "--models") a.models = need(i);
-        else if (k == "--det-model") a.det_model = need(i);
-        else if (k == "--lm-model") a.lm_model = need(i);
-        else if (k == "--bs-model") a.bs_model = need(i);
-        else if (k == "--attr-model") a.attr_model = need(i);
-        else if (k == "--det-dev") a.det_dev = need(i);
-        else if (k == "--lm-dev") a.lm_dev = need(i);
-        else if (k == "--bs-dev") a.bs_dev = need(i);
-        else if (k == "--attr-dev") a.attr_dev = need(i);
-        else if (k == "--det-hz") a.det_hz = std::stod(need(i));
-        else if (k == "--bs-hz") a.bs_hz = std::stod(need(i));
-        else if (k == "--attr-hz") a.attr_hz = std::stod(need(i));
+        else if (k == "--config") need(i);  // already loaded
+        else if (k == "--set") set_config_value(c, need(i));
+        else if (k == "--print-config") a.print_config = true;
+        else if (k == "--models") c.model_dir = need(i);
+        else if (k == "--det-model") c.blazeface.path = need(i);
+        else if (k == "--lm-model") c.landmark.path = need(i);
+        else if (k == "--bs-model") c.blendshape.path = need(i);
+        else if (k == "--attr-model") c.face_attrib.path = need(i);
+        else if (k == "--det-dev") c.blazeface.device = need(i);
+        else if (k == "--lm-dev") c.landmark.device = need(i);
+        else if (k == "--bs-dev") c.blendshape.device = need(i);
+        else if (k == "--attr-dev") c.face_attrib.device = need(i);
+        else if (k == "--det-hz") c.blazeface.hz = std::stod(need(i));
+        else if (k == "--bs-hz") c.blendshape.hz = std::stod(need(i));
+        else if (k == "--attr-hz") c.face_attrib.hz = std::stod(need(i));
+        else if (k == "--alarm-s") c.dms.eyes.alarm_s = std::stod(need(i));
+        else if (k == "--distract-s") c.dms.distraction.alarm_s = std::stod(need(i));
+        else if (k == "--layout") c.layout = need(i);
+        else if (k == "--no-rt") c.realtime_priority = 0;
+        else if (k == "--cache") c.cache_dir = need(i);
         else if (k == "--size") {
             const std::string s = need(i);
             if (std::sscanf(s.c_str(), "%dx%d", &a.width, &a.height) != 2) throw std::invalid_argument("bad --size " + s);
@@ -114,13 +128,8 @@ Args parse(int argc, char** argv) {
         else if (k == "--out") a.out = need(i);
         else if (k == "--csv") a.csv = need(i);
         else if (k == "--trace") a.trace = need(i);
-        else if (k == "--layout") a.layout = need(i);
-        else if (k == "--no-rt") a.rt = false;
-        else if (k == "--cache") a.cache = need(i);
         else if (k == "--realtime") a.realtime = true;
         else if (k == "--max-frames") a.max_frames = std::stol(need(i));
-        else if (k == "--alarm-s") a.alarm_s = std::stod(need(i));
-        else if (k == "--distract-s") a.distract_s = std::stod(need(i));
         else if (k == "--verbose") a.verbose = true;
         else if (k == "-h" || k == "--help") { usage(); std::exit(0); }
         else throw std::invalid_argument("unknown option " + k);
@@ -129,10 +138,6 @@ Args parse(int argc, char** argv) {
 }
 
 constexpr double kFaceWaitS = 0.015;
-// Results older than this (source time, input frame -> shown frame) are not used for judgement.
-// Head pose / gaze come every frame; face_attrib runs at 2 Hz.
-constexpr double kFaceMaxAgeS = 0.2;
-constexpr double kAttribMaxAgeS = 1.5;
 
 // Thread placement. QCS6490: 0-3 Cortex-A55, 4-6 A78, 7 A78 prime.
 // Measured (30 fps camera + overlay/recording, p50/p99 frame->landmarks):
@@ -170,11 +175,16 @@ double now_s() {
 int main(int argc, char** argv) try {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);  // stdout is usually a pipe (ssh, tee); keep log lines in order
     const Args a = parse(argc, argv);
+    const AppConfig& cfg = a.cfg;
+    if (a.print_config) {
+        std::fputs(dump_config(cfg).c_str(), stdout);
+        return 0;
+    }
     // Before any thread starts: the workers sleep between jobs, and unpinned they tend to wake
     // on the little cores (measured: landmark 4.5 ms on 4-7, 8.4 ms on 0-3, 7.5 ms unpinned).
-    const Layout layout = make_layout(a.layout, a.rt);
+    const Layout layout = make_layout(cfg.layout, cfg.realtime_priority > 0);
     if (const std::string err = apply_to_this_thread(layout.main); !err.empty()) std::printf("main placement: %s\n", err.c_str());
-    auto path = [&](const std::string& p) { return p.empty() || p[0] == '/' ? p : a.models + "/" + p; };
+    auto path = [&](const std::string& p) { return p.empty() || p[0] == '/' ? p : cfg.model_dir + "/" + p; };
 
     auto source = FrameSource::open(a.source, a.width, a.height, a.fps);
     // Files without --realtime run every frame to completion (same result on every run).
@@ -182,24 +192,29 @@ int main(int argc, char** argv) try {
     std::printf("source: %s (%d fps)\n", source->description().c_str(), source->fps());
 
     PipelineConfig pc;
-    pc.det_model = path(a.det_model);
-    pc.lm_model = path(a.lm_model);
-    pc.bs_model = a.bs_hz > 0 ? path(a.bs_model) : "";
-    pc.attr_model = a.attr_hz > 0 ? path(a.attr_model) : "";
-    pc.det_dev = device_from_string(a.det_dev);
-    pc.lm_dev = device_from_string(a.lm_dev);
-    pc.bs_dev = device_from_string(a.bs_dev);
-    pc.attr_dev = device_from_string(a.attr_dev);
-    pc.det_hz = a.det_hz;
-    pc.bs_hz = a.bs_hz;
-    pc.attr_hz = a.attr_hz;
+    pc.det_model = path(cfg.blazeface.path);
+    pc.lm_model = path(cfg.landmark.path);
+    pc.bs_model = cfg.blendshape.hz > 0 ? path(cfg.blendshape.path) : "";
+    pc.attr_model = cfg.face_attrib.hz > 0 ? path(cfg.face_attrib.path) : "";
+    pc.det_dev = device_from_string(cfg.blazeface.device);
+    pc.lm_dev = device_from_string(cfg.landmark.device);
+    pc.bs_dev = device_from_string(cfg.blendshape.device);
+    pc.attr_dev = device_from_string(cfg.face_attrib.device);
+    pc.det_hz = cfg.blazeface.hz;
+    pc.bs_hz = cfg.blendshape.hz;
+    pc.attr_hz = cfg.face_attrib.hz;
+    pc.landmark_min_score = cfg.landmark_min_score;
+    pc.mesh_hold_s = cfg.mesh_hold_s;
+    pc.eye_select = cfg.eye_select;
+    pc.filter_head = cfg.filter_head;
+    pc.filter_gaze = cfg.filter_gaze;
     pc.lm_hz = source->fps();
     pc.lockstep = lockstep;
     pc.placement = layout.workers;
 
     std::printf("loading models...\n");
     const double t_load = now_s();
-    TfliteModel::set_cache_dir(a.cache);
+    TfliteModel::set_cache_dir(cfg.cache_dir);
     Trace trace(!a.trace.empty());
     Pipeline pipe(pc, &trace);
     std::printf("models loaded in %.1fs\n%s", now_s() - t_load, pipe.describe().c_str());
@@ -207,10 +222,7 @@ int main(int argc, char** argv) try {
     CaptureThread cap(std::move(source), a.realtime, layout.capture);
     const FrameSource* src = &cap.source();
 
-    DmsConfig dcfg;
-    dcfg.eyes.alarm_s = a.alarm_s;
-    dcfg.distraction.alarm_s = a.distract_s;
-    DmsMonitor dms(dcfg);
+    DmsMonitor dms(cfg.dms);
 
     std::unique_ptr<Recorder> recorder;
     if (!a.out.empty()) recorder = std::make_unique<Recorder>(a.out, src->fps(), lockstep);
@@ -289,7 +301,7 @@ int main(int argc, char** argv) try {
         // Only fresh signals: a mesh held after losing the face gives no EAR (the eye state's own
         // grace covers the gap), and stale head pose / gaze / face_attrib results are dropped.
         const bool mesh_fresh = r.mesh && r.mesh_seq == r.frame.seq;
-        const bool face_valid = fs && t - fs->frame_t <= kFaceMaxAgeS;
+        const bool face_valid = fs && t - fs->frame_t <= cfg.face_max_age_s;
         if (!mesh_fresh) ear.reset();
         // EAR of the eyes the head yaw allows (the far eye is foreshortened when turned).
         if (ear && face_valid && fs->seq == r.mesh_seq) {
@@ -304,7 +316,7 @@ int main(int argc, char** argv) try {
         }
         if (face_valid && face.gaze) din.gaze = Angles{face.gaze->yaw, face.gaze->pitch};
         if (face_valid && face.pose) din.head = Angles{face.pose->yaw, face.pose->pitch};
-        if (attrib && t - at->frame_t <= kAttribMaxAgeS)
+        if (attrib && t - at->frame_t <= cfg.attrib_max_age_s)
             din.attrib = AccessoryProbs{attrib->glasses, attrib->sunglasses, attrib->mask};
         for (const auto& e : dms.update(din))
             std::printf("EVENT t=%.2f %s %s\n", e.t, to_string(e.alert), e.on ? "on" : "off");

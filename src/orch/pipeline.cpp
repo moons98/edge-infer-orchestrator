@@ -11,8 +11,6 @@ namespace dms {
 
 namespace {
 
-constexpr float kLmScoreMin = 0.5f;  // landmark presence below this = tracking lost
-constexpr double kMeshStaleS = 0.3;  // keep showing the last mesh this long after losing the face
 // Landmark ROIs are 1.5x the face; face_attrib wants 1.1x around the same center and angle.
 constexpr float kAttrRoiScale = 1.1f / 1.5f;
 constexpr int kWarmupRuns = 3;
@@ -29,7 +27,15 @@ const char* worker_key(Device d) {
 
 }  // namespace
 
-Pipeline::Pipeline(const PipelineConfig& cfg, Trace* trace) : cfg_(cfg), trace_(trace) {
+Pipeline::Pipeline(const PipelineConfig& cfg, Trace* trace)
+    : cfg_(cfg),
+      trace_(trace),
+      eye_sel_(cfg.eye_select),
+      f_head_yaw_(cfg.filter_head),
+      f_head_pitch_(cfg.filter_head),
+      f_head_roll_(cfg.filter_head),
+      f_gaze_yaw_(cfg.filter_gaze),
+      f_gaze_pitch_(cfg.filter_gaze) {
     cpu_w_ = &worker_for(Device::CPU);  // the face stage (PnP, gaze) always runs on the CPU worker
     det_w_ = &worker_for(cfg.det_dev);
     lm_w_ = &worker_for(cfg.lm_dev);
@@ -152,7 +158,9 @@ std::string Pipeline::describe() const {
 }
 
 bool Pipeline::dispatch(Worker& w, Slot slot, std::function<void()> job) {
-    if (cfg_.lockstep) {
+    // Called from that worker's own job (models sharing a device, e.g. everything on the CPU):
+    // it is "busy" by definition, so queue the job right behind the current one instead.
+    if (cfg_.lockstep || w.on_this_thread()) {
         w.post(std::move(job));
         return true;
     }
@@ -250,7 +258,7 @@ void Pipeline::run_track(const Frame& f) {
             m = lm_->run(f.rgb, *roi_);
         });
         record(LM, t, lm_->last_ms());
-        if (m.score >= kLmScoreMin) {
+        if (m.score >= cfg_.landmark_min_score) {
             mesh_ = std::move(m);
             mesh_from_ = f.stamp();
             roi_ = FaceLandmarker::roi_from_mesh(*mesh_);
@@ -259,7 +267,7 @@ void Pipeline::run_track(const Frame& f) {
             roi_.reset();
         }
     }
-    if (mesh_ && t - mesh_from_.t > kMeshStaleS) mesh_.reset();
+    if (mesh_ && t - mesh_from_.t > cfg_.mesh_hold_s) mesh_.reset();
 
     // CPU stage on new meshes only, stamped with the mesh's own frame (blendshapes and PnP must
     // match the landmarks). A held mesh would give the same result again, so it is not re-sent.

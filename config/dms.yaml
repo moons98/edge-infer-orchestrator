@@ -1,0 +1,77 @@
+%YAML:1.0
+---
+# DMS settings, read at start (./build/dms --config FILE; this file is the default).
+# Missing keys keep the built-in value; unknown keys are reported. Command-line flags win over
+# this file, and --set path=value overrides any single key (e.g. --set eyes/alarm_s=2.5).
+# Regenerate with: ./build/dms --config '' --print-config > config/dms.yaml
+models:
+  dir: "models"
+  blazeface:
+    path: "face_detector.tflite"
+    device: "gpu"
+    hz: 5
+  landmark:
+    path: "face_landmarks_detector.tflite"
+    device: "gpu"
+  blendshape:
+    path: "face_blendshapes.tflite"
+    device: "cpu"
+    hz: 30
+  face_attrib:
+    path: "face_attrib_net_w8a8.tflite"
+    device: "htp"
+    hz: 2
+threads:
+  layout: "big"
+  realtime_priority: 1
+  cache_dir: "cache"
+tracking:
+  landmark_min_score: 0.5
+  mesh_hold_s: 0.3
+  face_max_age_s: 0.2
+  attrib_max_age_s: 1.5
+presence:
+  on_s: 3
+  off_s: 3
+eyes:
+  ear_close: 0.15
+  ear_open: 0.24
+  debounce_s: 0.2
+  grace_s: 0.5
+  alarm_s: 3
+  perclos_window_s: 60
+  blink_max_s: 0.5
+  microsleep_min_s: 1
+  head_down_deg: 15
+eye_select:
+  near_enter_deg: 25
+  near_exit_deg: 18
+  none_enter_deg: 42
+  none_exit_deg: 36
+  hold_s: 0.15
+baseline:
+  calib_s: 3
+  max_head_spread_deg: 5
+distraction:
+  alarm_s: 3.5
+  grace_s: 0.5
+  road_yaw_deg: 20
+  road_pitch_deg: 15
+  road_yaw_back_deg: 16
+  road_pitch_back_deg: 12
+accessories:
+  on: 0.7
+  off: 0.4
+  hold_s: 1
+  max_yaw_deg: 25
+  max_pitch_deg: 15
+alerts:
+  min_on_s: 1
+  clear_s: 0.5
+filters:
+  head:
+    min_cutoff: 0.5
+    beta: 0.03
+  gaze:
+    min_cutoff: 0.5
+    beta: 0.01
