@@ -22,6 +22,7 @@ find_library(QNN_TFLITE_DELEGATE QnnTFLiteDelegate PATHS /usr/lib REQUIRED)
 # Logic that does not depend on TFLite/OpenCV, testable on any machine.
 add_library(dms_logic STATIC
   src/dms/eye_state.cpp
+  src/dms/gaze_zone.cpp
   src/orch/worker.cpp
   src/orch/trace.cpp
   src/orch/model_stat.cpp
