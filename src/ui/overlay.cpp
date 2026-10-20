@@ -49,48 +49,25 @@ void draw_overlay(cv::Mat& img, const FrameView& v) {
         const cv::Scalar c = v.det_fresh ? cv::Scalar(0, 140, 255) : kGray;
         cv::rectangle(img, v.det->box, c, 2, cv::LINE_AA);
         for (const auto& k : v.det->kps) cv::circle(img, k, 3, c, -1, cv::LINE_AA);
-        std::snprintf(buf, sizeof(buf), "%s %.2f", v.det_name ? v.det_name : "det", v.det->score);
+        std::snprintf(buf, sizeof(buf), "%s %.2f", "face", v.det->score);
         text(img, buf, {static_cast<int>(v.det->box.x), static_cast<int>(v.det->box.y) - 6}, c, 0.55);
     }
     if (v.roi) draw_roi(img, *v.roi, kCyan);
     if (v.mesh) {
         for (size_t i = 0; i < std::min<size_t>(468, v.mesh->pts.size()); i += 2) cv::circle(img, v.mesh->pts[i], 1, kGreen, -1);
-        for (size_t i = 468; i < v.mesh->pts.size(); ++i) cv::circle(img, v.mesh->pts[i], 2, kYellow, -1, cv::LINE_AA);  // v2 iris
+        for (size_t i = 468; i < v.mesh->pts.size(); ++i) cv::circle(img, v.mesh->pts[i], 2, kYellow, -1, cv::LINE_AA);  // iris
     }
-    if (v.gaze) {
-        for (int e = 0; e < 2; ++e) {
-            draw_roi(img, v.gaze->eye_roi[e], kYellow);
-            for (int i = 0; i < 16; ++i)
-                cv::line(img, v.gaze->lids[e][i], v.gaze->lids[e][(i + 1) % 16], kCyan, 1, cv::LINE_AA);
-            const cv::Point2f c = v.gaze->eye_center[e];
-            const float len = 80.f;
-            const cv::Point2f d(-std::sin(v.gaze->yaw) * len, std::sin(v.gaze->pitch) * len);
-            cv::arrowedLine(img, c, c + d, kRed, 2, cv::LINE_AA, 0, 0.25);
-        }
-    }
-
     // Head pose axes: X red, Y green, Z blue (OpenCV BGR).
     auto draw_axes = [&](const HeadPose& hp, int thick) {
         const cv::Scalar col[3] = {cv::Scalar(0, 0, 255), cv::Scalar(0, 220, 0), cv::Scalar(255, 80, 0)};
         for (int i = 0; i < 3; ++i) cv::arrowedLine(img, hp.origin, hp.axis_tips[i], col[i], thick, cv::LINE_AA, 0, 0.15);
     };
-    if (v.facemap) {
-        for (const auto& p : v.facemap->lm68) cv::circle(img, p, 2, cv::Scalar(255, 0, 255), -1, cv::LINE_AA);
-        draw_axes(v.facemap->pose, 2);
-    }
-    if (v.pose_pnp) draw_axes(*v.pose_pnp, 3);
-    if (v.fgaze) {
+    if (v.pose) draw_axes(*v.pose, 3);
+    if (v.gaze) {
         // Thick orange arrow: final gaze (head pose + eyeLook). Length shrinks as gaze points at the camera.
-        const cv::Point2f d = v.fgaze->dir2d * 220.f;
-        cv::arrowedLine(img, v.fgaze->origin, v.fgaze->origin + d, cv::Scalar(0, 165, 255), 4, cv::LINE_AA, 0, 0.2);
+        const cv::Point2f d = v.gaze->dir2d * 220.f;
+        cv::arrowedLine(img, v.gaze->origin, v.gaze->origin + d, cv::Scalar(0, 165, 255), 4, cv::LINE_AA, 0, 0.2);
     }
-    if (v.iris) {
-        for (int e = 0; e < 2; ++e) {
-            const cv::Point2f d = v.iris->dir2d[e] * 120.f;
-            cv::arrowedLine(img, v.iris->iris[e], v.iris->iris[e] + d, cv::Scalar(255, 255, 0), 2, cv::LINE_AA, 0, 0.2);
-        }
-    }
-
     // Left panel: DMS state.
     int y = 28;
     std::snprintf(buf, sizeof(buf), "t=%.1fs  %.1f fps", v.t, v.fps);
@@ -121,36 +98,21 @@ void draw_overlay(cv::Mat& img, const FrameView& v) {
         text(img, buf, {12, y}, kWhite, 0.5);
         y += 22;
     }
-    if (v.pose_pnp) {
-        std::snprintf(buf, sizeof(buf), "PnP   yaw %+5.1f pitch %+5.1f roll %+5.1f", v.pose_pnp->yaw, v.pose_pnp->pitch, v.pose_pnp->roll);
+    if (v.pose) {
+        std::snprintf(buf, sizeof(buf), "head  yaw %+5.1f pitch %+5.1f roll %+5.1f", v.pose->yaw, v.pose->pitch, v.pose->roll);
         text(img, buf, {12, y}, cv::Scalar(255, 255, 255), 0.55);
         y += 22;
     }
-    if (v.facemap) {
-        std::snprintf(buf, sizeof(buf), "3DMM  yaw %+5.1f pitch %+5.1f roll %+5.1f", v.facemap->pose.yaw, v.facemap->pose.pitch, v.facemap->pose.roll);
-        text(img, buf, {12, y}, cv::Scalar(255, 0, 255), 0.55);
-        y += 22;
-    }
-    if (v.fgaze) {
+    if (v.gaze) {
         static const char* eye_names[] = {"both eyes", "img-left eye", "img-right eye", "head only"};
-        std::snprintf(buf, sizeof(buf), "GAZE yaw %+5.1f pitch %+5.1f  (eye %+4.0f/%+4.0f, %s)", v.fgaze->yaw, v.fgaze->pitch,
-                      v.fgaze->eye_yaw, v.fgaze->eye_pitch, eye_names[v.fgaze->eye_used + 1]);
+        std::snprintf(buf, sizeof(buf), "GAZE yaw %+5.1f pitch %+5.1f  (eye %+4.0f/%+4.0f, %s)", v.gaze->yaw, v.gaze->pitch,
+                      v.gaze->eye_yaw, v.gaze->eye_pitch, eye_names[v.gaze->eye_used + 1]);
         text(img, buf, {12, y}, cv::Scalar(0, 165, 255), 0.6, 2);
         y += 24;
     }
-    if (v.iris) {
-        std::snprintf(buf, sizeof(buf), "iris gaze  yaw %+5.1f pitch %+5.1f (cam)", v.iris->yaw, v.iris->pitch);
-        text(img, buf, {12, y}, cv::Scalar(255, 255, 0), 0.55);
-        y += 22;
-    }
     if (v.attrib) {
-        std::snprintf(buf, sizeof(buf), "attrib open L %.2f R %.2f  glasses %.2f sun %.2f", v.attrib->left_eye_open,
-                      v.attrib->right_eye_open, v.attrib->glasses, v.attrib->sunglasses);
-        text(img, buf, {12, y}, kWhite, 0.5);
-        y += 22;
-    }
-    if (v.gaze) {
-        std::snprintf(buf, sizeof(buf), "eyegaze    yaw %+5.1f pitch %+5.1f (cam)", -v.gaze->yaw * 57.3f, -v.gaze->pitch * 57.3f);
+        std::snprintf(buf, sizeof(buf), "glasses %.2f  sunglasses %.2f  mask %.2f", v.attrib->glasses, v.attrib->sunglasses,
+                      v.attrib->mask);
         text(img, buf, {12, y}, kWhite, 0.5);
     }
 

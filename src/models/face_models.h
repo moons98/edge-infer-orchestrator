@@ -11,7 +11,7 @@
 #include "infer/tflite_model.h"
 #include "models/geometry.h"
 
-// Pre/post-processing for each DMS model. See docs/models.md for the tensor specs.
+// Pre/post-processing for each DMS model (MediaPipe Face Landmarker v2 + qai-hub face_attrib_net).
 // All inputs are RGB frames (CV_8UC3); all outputs are in frame pixel coordinates.
 namespace dms {
 
@@ -19,56 +19,31 @@ namespace dms {
 struct FaceDet {
     cv::Rect2f box;
     float score = 0.f;
-    // kps[0], kps[1] are the two eyes (order differs per model); the rest is model specific:
-    //   yolov5_face: nose, mouth left, mouth right
-    //   BlazeFace:   nose tip, mouth center, two ear tragions
+    // BlazeFace keypoints: two eyes, nose tip, mouth center, two ear tragions.
     std::vector<cv::Point2f> kps;
 };
 
+// MediaPipe BlazeFace short-range (128x128): SSD anchors, raw regressors, weighted NMS.
 // Faces sorted by box area, largest first (the driver is the closest face).
-class FaceDetector {
+class BlazeFaceDetector {
 public:
-    virtual ~FaceDetector() = default;
-    virtual std::vector<FaceDet> run(const cv::Mat& rgb) = 0;
-    virtual const char* name() const = 0;
+    BlazeFaceDetector(const std::string& path, Device dev, float conf = 0.5f, float iou = 0.3f);
+    std::vector<FaceDet> run(const cv::Mat& rgb);
     double last_ms() const { return last_ms_; }
     TfliteModel& model() { return *model_; }
 
-protected:
+private:
     std::unique_ptr<TfliteModel> model_;
     int in_w_ = 0, in_h_ = 0;
-    double last_ms_ = 0;
-};
-
-// yolov5_face: decoded boxes + 5 keypoints, plain NMS.
-class YoloFaceDetector : public FaceDetector {
-public:
-    YoloFaceDetector(const std::string& path, Device dev, float conf = 0.6f, float iou = 0.5f);
-    std::vector<FaceDet> run(const cv::Mat& rgb) override;
-    const char* name() const override { return "yolov5_face"; }
-
-private:
-    int o_boxes_, o_scores_, o_kps_;
-    float conf_, iou_;
-};
-
-// MediaPipe BlazeFace short-range (128x128): SSD anchors, raw regressors, weighted NMS.
-class BlazeFaceDetector : public FaceDetector {
-public:
-    BlazeFaceDetector(const std::string& path, Device dev, float conf = 0.5f, float iou = 0.3f);
-    std::vector<FaceDet> run(const cv::Mat& rgb) override;
-    const char* name() const override { return "blazeface"; }
-
-private:
     std::vector<cv::Point2f> anchors_;  // normalized centers, fixed size 1x1
     int o_regs_, o_scores_;
     float conf_, iou_;
+    double last_ms_ = 0;
 };
 
-// ---- mediapipe face mesh: 468 (v1) / 478 (v2) landmarks ------------------------
-// v1: qai-hub mediapipe_face face_landmark_detector, 192x192, landmarks normalized to the crop.
-// v2: MediaPipe Tasks face_landmarks_detector, 256x256, landmarks in crop pixels, +10 iris
-//     points (468..477), presence as a logit. Indices 0..467 are the same mesh in both.
+// ---- MediaPipe face mesh v2: 478 landmarks ------------------------------------
+// face_landmarks_detector, 256x256 rotated face crop, landmarks in crop pixels,
+// 468 mesh points + 10 iris points (468..477), presence as a logit.
 struct FaceMesh {
     std::vector<cv::Point2f> pts;  // frame pixels
     std::vector<float> z;          // relative depth in frame-pixel units (+ = away from camera)
@@ -81,7 +56,6 @@ public:
     // Landmarks for the face inside `roi`.
     FaceMesh run(const cv::Mat& rgb, const Roi& roi);
     double last_ms() const { return last_ms_; }
-    bool is_v2() const { return v2_; }
 
     static Roi roi_from_detection(const FaceDet& det);
     static Roi roi_from_mesh(const FaceMesh& mesh);
@@ -90,7 +64,6 @@ private:
     std::unique_ptr<TfliteModel> model_;
     int in_w_, in_h_;
     int o_scores_, o_lms_;
-    bool v2_ = false;
     double last_ms_ = 0;
 };
 
@@ -103,7 +76,7 @@ struct Blendshapes {
 class FaceBlendshapes {
 public:
     FaceBlendshapes(const std::string& path, Device dev);
-    Blendshapes run(const FaceMesh& mesh);  // needs a 478-point (v2) mesh
+    Blendshapes run(const FaceMesh& mesh);
     double last_ms() const { return last_ms_; }
 
 private:
@@ -111,7 +84,7 @@ private:
     double last_ms_ = 0;
 };
 
-// ---- face_attrib_net: eye openness etc. --------------------------------------
+// ---- face_attrib_net: glasses / mask / sunglasses (eye openness is unreliable) --------------------------------------
 struct FaceAttrib {
     float left_eye_open = 0.f, right_eye_open = 0.f;
     float glasses = 0.f, mask = 0.f, sunglasses = 0.f;
@@ -126,31 +99,6 @@ public:
 private:
     std::unique_ptr<TfliteModel> model_;
     int in_w_, in_h_;
-    double last_ms_ = 0;
-};
-
-// ---- eyegaze: pitch/yaw per eye ----------------------------------------------
-struct EyeGaze {
-    float pitch = 0.f, yaw = 0.f;  // radians, averaged over both eyes
-    std::array<float, 2> eye_pitch{}, eye_yaw{};  // per eye ([0] image-left), radians, yaw sign already unflipped
-    std::array<cv::Point2f, 2> eye_center;
-    std::array<Roi, 2> eye_roi;    // [0] = image-left eye, [1] = image-right eye
-    // Eyelid openness from EyeNet's 16 eyelid-margin landmarks: mean upper-lower lid gap
-    // over the eye width (an EAR-like ratio, but measured on the 160x96 eye crop).
-    std::array<float, 2> openness{};
-    std::array<std::array<cv::Point2f, 16>, 2> lids;  // eyelid margin, frame pixels
-};
-
-class EyeGazeNet {
-public:
-    EyeGazeNet(const std::string& path, Device dev);
-    EyeGaze run(const cv::Mat& rgb, const FaceMesh& mesh);
-    double last_ms() const { return last_ms_; }  // both eyes
-
-private:
-    std::unique_ptr<TfliteModel> model_;
-    int in_w_, in_h_;
-    int o_pitchyaw_, o_landmarks_;
     double last_ms_ = 0;
 };
 

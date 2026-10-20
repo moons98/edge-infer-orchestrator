@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cmath>
 
-#include <opencv2/dnn.hpp>
 #include <opencv2/imgproc.hpp>
 
 namespace dms {
@@ -29,8 +28,8 @@ int output_by_last_dim(const TfliteModel& m, int last, int rank = -1) {
 float dist(cv::Point2f a, cv::Point2f b) { return std::hypot(a.x - b.x, a.y - b.y); }
 
 // MediaPipe face mesh indices.
-constexpr int kEyeL_Outer = 33, kEyeL_Inner = 133;   // image-left eye (person's right)
-constexpr int kEyeR_Inner = 362, kEyeR_Outer = 263;  // image-right eye (person's left)
+constexpr int kEyeL_Outer = 33;   // image-left eye (person's right)
+constexpr int kEyeR_Outer = 263;  // image-right eye (person's left)
 constexpr std::array<int, 6> kEarL = {33, 160, 158, 133, 153, 144};
 constexpr std::array<int, 6> kEarR = {362, 385, 387, 263, 373, 380};
 
@@ -64,55 +63,6 @@ void sort_by_area(std::vector<FaceDet>& v) {
 }
 
 }  // namespace
-
-// ---- YoloFaceDetector ---------------------------------------------------------
-
-YoloFaceDetector::YoloFaceDetector(const std::string& path, Device dev, float conf, float iou) : conf_(conf), iou_(iou) {
-    model_ = std::make_unique<TfliteModel>(path, dev);
-    std::tie(in_w_, in_h_) = input_wh(*model_);
-    o_boxes_ = output_by_last_dim(*model_, 4);
-    o_scores_ = output_by_last_dim(*model_, 1);
-    o_kps_ = output_by_last_dim(*model_, 10);
-}
-
-std::vector<FaceDet> YoloFaceDetector::run(const cv::Mat& rgb) {
-    // Pad 114 matches the exported model's letterbox.
-    const Letterbox lb = letterbox(rgb, in_w_, in_h_, 114);
-    model_->set_input_image(0, lb.canvas);
-    last_ms_ = model_->invoke();
-
-    const auto boxes = model_->output_float(o_boxes_);
-    const auto scores = model_->output_float(o_scores_);
-    const auto kps = model_->output_float(o_kps_);
-    const size_t n = scores.size();
-
-    std::vector<cv::Rect2d> rects;
-    std::vector<float> confs;
-    std::vector<size_t> idx;
-    for (size_t i = 0; i < n; ++i) {
-        if (scores[i] < conf_) continue;
-        const float cx = boxes[i * 4], cy = boxes[i * 4 + 1], w = boxes[i * 4 + 2], h = boxes[i * 4 + 3];
-        rects.emplace_back(cx - w / 2, cy - h / 2, w, h);
-        confs.push_back(scores[i]);
-        idx.push_back(i);
-    }
-    std::vector<int> keep;
-    cv::dnn::NMSBoxes(rects, confs, conf_, iou_, keep);
-
-    std::vector<FaceDet> out;
-    for (int k : keep) {
-        FaceDet d;
-        const auto& r = rects[k];
-        cv::Point2f tl = lb.unmap(r.x, r.y), br = lb.unmap(r.x + r.width, r.y + r.height);
-        d.box = cv::Rect2f(tl, br);
-        d.score = confs[k];
-        const size_t i = idx[k];
-        for (int j = 0; j < 5; ++j) d.kps.push_back(lb.unmap(kps[i * 10 + j * 2], kps[i * 10 + j * 2 + 1]));
-        out.push_back(d);
-    }
-    sort_by_area(out);
-    return out;
-}
 
 // ---- BlazeFaceDetector --------------------------------------------------------
 // Mirrors MediaPipe face_detection_short_range: SsdAnchorsCalculator (4 layers, strides
@@ -211,19 +161,13 @@ std::vector<FaceDet> BlazeFaceDetector::run(const cv::Mat& rgb) {
 FaceLandmarker::FaceLandmarker(const std::string& path, Device dev)
     : model_(std::make_unique<TfliteModel>(path, dev)) {
     std::tie(in_w_, in_h_) = input_wh(*model_);
+    o_lms_ = output_by_last_dim(*model_, 478 * 3);
+    // Presence is the 4-D [1,1,1,1] output; the extra [1,1] output is unused.
+    o_scores_ = -1;
     const auto& outs = model_->outputs();
     for (size_t i = 0; i < outs.size(); ++i)
-        if (!outs[i].dims.empty() && outs[i].dims.back() == 478 * 3) v2_ = true, o_lms_ = static_cast<int>(i);
-    if (v2_) {
-        // Presence is the 4-D [1,1,1,1] output; the extra [1,1] output is unused.
-        o_scores_ = -1;
-        for (size_t i = 0; i < outs.size(); ++i)
-            if (static_cast<int>(i) != o_lms_ && outs[i].dims.size() == 4) o_scores_ = static_cast<int>(i);
-        if (o_scores_ < 0) throw std::runtime_error("v2 landmark: presence output not found in " + path);
-    } else {
-        o_lms_ = output_by_last_dim(*model_, 3, 3);
-        o_scores_ = o_lms_ == 0 ? 1 : 0;
-    }
+        if (static_cast<int>(i) != o_lms_ && outs[i].dims.size() == 4) o_scores_ = static_cast<int>(i);
+    if (o_scores_ < 0) throw std::runtime_error("landmark: presence output not found in " + path);
 }
 
 Roi FaceLandmarker::roi_from_detection(const FaceDet& det) {
@@ -248,16 +192,15 @@ FaceMesh FaceLandmarker::run(const cv::Mat& rgb, const Roi& roi) {
 
     FaceMesh mesh;
     const float s = model_->output_float(o_scores_).at(0);
-    mesh.score = v2_ ? 1.f / (1.f + std::exp(-std::clamp(s, -100.f, 100.f))) : s;
+    mesh.score = 1.f / (1.f + std::exp(-std::clamp(s, -100.f, 100.f)));
     const auto lms = model_->output_float(o_lms_);
-    const float sx = v2_ ? 1.f : static_cast<float>(in_w_), sy = v2_ ? 1.f : static_cast<float>(in_h_);
     const cv::Matx23f inv = invert_affine(a);
     mesh.pts.reserve(lms.size() / 3);
     mesh.z.reserve(lms.size() / 3);
-    // z shares x's scale (crop pixels for v2, crop-normalized for v1); bring it to frame pixels.
-    const float zs = sx * roi.width / in_w_;
+    // z is in crop pixels like x; bring it to frame pixels.
+    const float zs = roi.width / in_w_;
     for (size_t i = 0; i + 2 < lms.size(); i += 3) {
-        mesh.pts.push_back(apply_affine(inv, {lms[i] * sx, lms[i + 1] * sy}));
+        mesh.pts.push_back(apply_affine(inv, {lms[i], lms[i + 1]}));
         mesh.z.push_back(lms[i + 2] * zs);
     }
     return mesh;
@@ -281,7 +224,7 @@ FaceBlendshapes::FaceBlendshapes(const std::string& path, Device dev)
     : model_(std::make_unique<TfliteModel>(path, dev)) {}
 
 Blendshapes FaceBlendshapes::run(const FaceMesh& mesh) {
-    if (mesh.pts.size() < 478) throw std::runtime_error("blendshapes need a 478-point (v2) mesh");
+    if (mesh.pts.size() < 478) throw std::runtime_error("blendshapes need a 478-point mesh");
     // MediaPipe feeds absolute image-pixel (x, y) of the subset (LandmarksToTensor with IMAGE_SIZE).
     cv::Mat in(146, 2, CV_32F);
     for (int i = 0; i < 146; ++i) {
@@ -315,74 +258,6 @@ FaceAttrib FaceAttribNet::run(const cv::Mat& rgb, const Roi& face_roi) {
     a.mask = p.at(3);
     a.sunglasses = p.at(4);
     return a;
-}
-
-// ---- EyeGazeNet ---------------------------------------------------------------
-
-EyeGazeNet::EyeGazeNet(const std::string& path, Device dev)
-    : model_(std::make_unique<TfliteModel>(path, dev)) {
-    const auto& d = model_->inputs().at(0).dims;  // [1, 96, 160]
-    in_h_ = d.at(1);
-    in_w_ = d.at(2);
-    o_pitchyaw_ = output_by_last_dim(*model_, 2, 2);
-    o_landmarks_ = output_by_last_dim(*model_, 2, 3);
-}
-
-EyeGaze EyeGazeNet::run(const cv::Mat& rgb, const FaceMesh& mesh) {
-    // Crop per the upstream repo: eye width = 1.5 x corner distance -> 160 px, centered between corners.
-    // The image-left eye (person's right) is mirrored so both look like the same eye, and its yaw is negated.
-    const std::array<std::pair<int, int>, 2> corners = {{{kEyeL_Outer, kEyeL_Inner}, {kEyeR_Inner, kEyeR_Outer}}};
-    cv::Mat gray;
-    cv::cvtColor(rgb, gray, cv::COLOR_RGB2GRAY);
-
-    EyeGaze g;
-    float pitch = 0.f, yaw = 0.f;
-    last_ms_ = 0;
-    for (int e = 0; e < 2; ++e) {
-        const cv::Point2f p0 = mesh.pts[corners[e].first], p1 = mesh.pts[corners[e].second];
-        Roi roi;
-        roi.center = (p0 + p1) * 0.5f;
-        roi.width = 1.5f * dist(p0, p1);
-        roi.height = roi.width * in_h_ / in_w_;
-        roi.angle = std::atan2(p1.y - p0.y, p1.x - p0.x);
-        g.eye_center[e] = roi.center;
-        g.eye_roi[e] = roi;
-
-        cv::Matx23f a;
-        cv::Mat eye = crop_roi(gray, roi, in_w_, in_h_, &a);
-        cv::equalizeHist(eye, eye);
-        if (e == 0) cv::flip(eye, eye, 1);
-        cv::Mat f;
-        eye.convertTo(f, CV_32F, 1.0 / 255.0);
-        model_->set_input_float(0, f);
-        last_ms_ += model_->invoke();
-
-        const auto py = model_->output_float(o_pitchyaw_);
-        g.eye_pitch[e] = py.at(0);
-        g.eye_yaw[e] = e == 0 ? -py.at(1) : py.at(1);
-        pitch += g.eye_pitch[e];
-        yaw += g.eye_yaw[e];
-
-        // Landmarks are (y, x) on the half-resolution heatmap grid. 0..15 = eyelid margin,
-        // with 0 and 8 the eye corners, so i and 16-i sit on opposite lids at similar x.
-        const auto lm = model_->output_float(o_landmarks_);
-        const float s = 2.f;  // heatmap -> crop pixels
-        std::array<cv::Point2f, 16> lid;
-        for (int i = 0; i < 16; ++i) {
-            float x = lm[i * 2 + 1] * s, y = lm[i * 2] * s;
-            if (e == 0) x = in_w_ - x;
-            lid[i] = {x, y};
-        }
-        float gap = 0.f;
-        for (int i = 2; i <= 6; ++i) gap += std::abs(lid[i].y - lid[16 - i].y);
-        const float width = dist(lid[0], lid[8]);
-        g.openness[e] = width > 1.f ? gap / 5.f / width : 0.f;
-        const cv::Matx23f inv = invert_affine(a);
-        for (int i = 0; i < 16; ++i) g.lids[e][i] = apply_affine(inv, lid[i]);
-    }
-    g.pitch = pitch / 2;
-    g.yaw = yaw / 2;
-    return g;
 }
 
 // ---- measures -----------------------------------------------------------------

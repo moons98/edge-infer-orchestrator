@@ -9,10 +9,10 @@ endif()
 add_compile_options(-Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
 # OpenCV's libavutil wants versioned OpenCL symbols (clX@OPENCL_1.0), but the board's
 # Adreno libOpenCL.so.1 is unversioned. Fine at runtime; only the link-time check of
-# indirect deps fails. See docs/issues.md #12.
+# indirect deps fails.
 add_link_options(-Wl,--allow-shlib-undefined)
 
-find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs videoio highgui dnn calib3d)
+find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs videoio highgui calib3d)
 
 # Board packages: libtensorflow-lite-qcom-dev, libqnn-dev (QnnTFLiteDelegate.h).
 find_library(TFLITE_C tensorflowlite_c REQUIRED)

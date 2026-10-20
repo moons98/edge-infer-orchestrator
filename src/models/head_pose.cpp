@@ -1,11 +1,8 @@
 #include "models/head_pose.h"
 
 #include <cmath>
-#include <fstream>
-#include <stdexcept>
 
 #include <opencv2/calib3d.hpp>
-#include <opencv2/imgproc.hpp>
 
 namespace dms {
 
@@ -28,19 +25,6 @@ const std::vector<std::pair<int, cv::Point3f>> kCanonical = {
 
 // Face frame (y up, z toward viewer) -> OpenCV camera frame (y down, z away from camera).
 cv::Point3f to_cv(const cv::Point3f& p) { return {p.x, -p.y, -p.z}; }
-
-std::vector<float> read_f32(const std::string& path, size_t n) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) throw std::runtime_error("cannot open " + path);
-    std::vector<float> v(n);
-    f.read(reinterpret_cast<char*>(v.data()), static_cast<std::streamsize>(n * sizeof(float)));
-    if (static_cast<size_t>(f.gcount()) != n * sizeof(float)) throw std::runtime_error("short read " + path);
-    return v;
-}
-
-cv::Matx33f rot_x(float a) { return {1, 0, 0, 0, std::cos(a), -std::sin(a), 0, std::sin(a), std::cos(a)}; }
-cv::Matx33f rot_y(float a) { return {std::cos(a), 0, std::sin(a), 0, 1, 0, -std::sin(a), 0, std::cos(a)}; }
-cv::Matx33f rot_z(float a) { return {std::cos(a), -std::sin(a), 0, std::sin(a), std::cos(a), 0, 0, 0, 1}; }
 
 }  // namespace
 
@@ -86,102 +70,7 @@ HeadPose PnPHeadPose::estimate(const FaceMesh& mesh, cv::Size frame) const {
     return hp;
 }
 
-// ---- facemap_3dmm ---------------------------------------------------------------
-
-Facemap3dmm::Facemap3dmm(const std::string& path, Device dev, const std::string& basis_dir)
-    : model_(std::make_unique<TfliteModel>(path, dev)) {
-    const auto& d = model_->inputs().at(0).dims;
-    in_h_ = d.at(1);
-    in_w_ = d.at(2);
-    mean_ = read_f32(basis_dir + "/meanFace.f32", 204);
-    basis_id_ = read_f32(basis_dir + "/shapeBasis.f32", 204 * 219);
-    basis_exp_ = read_f32(basis_dir + "/blendShape.f32", 204 * 39);
-}
-
-Facemap Facemap3dmm::run(const cv::Mat& rgb, const cv::Rect2f& box_f) {
-    // Axis-aligned box crop, stretched to the input size (as in qai-hub's app).
-    const cv::Rect box = cv::Rect(box_f) & cv::Rect(0, 0, rgb.cols, rgb.rows);
-    Facemap fm;
-    if (box.width < 8 || box.height < 8) return fm;
-    cv::Mat crop;
-    cv::resize(rgb(box), crop, cv::Size(in_w_, in_h_), 0, 0, cv::INTER_LINEAR);
-    model_->set_input_image(0, crop);
-    last_ms_ = model_->invoke();
-    const auto o = model_->output_float(0);  // 265; see qai_hub_models facemap_3dmm/utils.py
-
-    const float half_pi = static_cast<float>(CV_PI / 2);
-    const float pitch = o[258] * half_pi, yaw = o[259] * half_pi, roll = o[260] * half_pi;
-    const float tx = o[261] * 60.f, ty = o[262] * 60.f, tz = 500.f, f = o[263] * 150.f + 450.f;
-    fm.pose.pitch = pitch * kRad2Deg;
-    fm.pose.yaw = yaw * kRad2Deg;
-    fm.pose.roll = roll * kRad2Deg;
-
-    // R = Ryaw(-yaw) * Rpitch(-pitch) * P * Rroll(-roll), P = 180 deg about x (model y-up -> image y-down).
-    const cv::Matx33f R = rot_y(-yaw) * rot_x(-pitch) * rot_x(static_cast<float>(-CV_PI)) * rot_z(-roll);
-
-    // crop-centered projection -> frame pixels
-    const float sx = static_cast<float>(box.width) / in_w_, sy = static_cast<float>(box.height) / in_h_;
-    auto to_frame = [&](cv::Vec3f v) {
-        const float x = (v[0] + tx) * f / tz, y = (v[1] + ty) * f / tz;
-        return cv::Point2f((x + in_w_ / 2.f) * sx + box.x, (y + in_h_ / 2.f) * sy + box.y);
-    };
-
-    // 68 landmarks: mean + B_id a_id + B_exp a_exp, rotated, projected.
-    fm.lm68.reserve(68);
-    for (int v = 0; v < 68; ++v) {
-        cv::Vec3f p;
-        for (int c = 0; c < 3; ++c) {
-            const int r = v * 3 + c;
-            float s = mean_[r];
-            for (int k = 0; k < 219; ++k) s += basis_id_[r * 219 + k] * (o[k] * 3.f);
-            for (int k = 0; k < 39; ++k) s += basis_exp_[r * 39 + k] * (o[219 + k] * 0.5f + 0.5f);
-            p[c] = s;
-        }
-        fm.lm68.push_back(to_frame(R * p));
-    }
-
-    // Axes from the model origin; 60 model units (~ the face's half width).
-    fm.pose.origin = to_frame({0, 0, 0});
-    const float L = 60.f;
-    for (int i = 0; i < 3; ++i) {
-        cv::Vec3f a(0, 0, 0);
-        a[i] = L;
-        fm.pose.axis_tips[i] = to_frame(R * a);
-    }
-    fm.pose.valid = true;
-    return fm;
-}
-
-IrisGaze iris_gaze(const FaceMesh& m, const HeadPose& head) {
-    IrisGaze g;
-    if (m.pts.size() < 478 || m.z.size() < 478 || !head.valid) return g;
-    auto p3 = [&](int i) { return cv::Vec3f(m.pts[i].x, m.pts[i].y, m.z[i]); };
-    // image-left eye: corners 33/133, iris 468; image-right eye: corners 362/263, iris 473
-    const std::array<std::array<int, 3>, 2> eyes = {{{33, 133, 468}, {362, 263, 473}}};
-    const cv::Vec3f back = head.R_cam * cv::Vec3f(0, 0, -1);  // face -Z (into the head) in camera frame
-    float ys = 0.f, ps = 0.f;
-    for (int e = 0; e < 2; ++e) {
-        const cv::Vec3f c0 = p3(eyes[e][0]), c1 = p3(eyes[e][1]), iris = p3(eyes[e][2]);
-        const float width = static_cast<float>(cv::norm(c1 - c0));
-        // Eyeball radius ~12 mm vs ~30 mm corner-to-corner width.
-        const cv::Vec3f center = (c0 + c1) * 0.5f + back * (0.42f * width);
-        cv::Vec3f d = iris - center;
-        const float n = static_cast<float>(cv::norm(d));
-        if (n < 1e-3f) return g;
-        d /= n;
-        // camera frame: x right, y down, z away. Looking at the camera = -z.
-        g.eye_yaw[e] = std::atan2(d[0], -d[2]) * kRad2Deg;
-        g.eye_pitch[e] = std::atan2(-d[1], -d[2]) * kRad2Deg;
-        g.iris[e] = m.pts[eyes[e][2]];
-        g.dir2d[e] = {d[0], d[1]};
-        ys += g.eye_yaw[e];
-        ps += g.eye_pitch[e];
-    }
-    g.yaw = ys / 2;
-    g.pitch = ps / 2;
-    g.valid = true;
-    return g;
-}
+// ---- gaze -----------------------------------------------------------------------
 
 FusedGaze fuse_gaze(const HeadPose& head, const Blendshapes& bs, const FaceMesh& mesh, const GazeFusionConfig& cfg) {
     FusedGaze g;
@@ -215,16 +104,6 @@ FusedGaze fuse_gaze(const HeadPose& head, const Blendshapes& bs, const FaceMesh&
     g.dir2d = {d[0], d[1]};
     g.valid = true;
     return g;
-}
-
-std::array<float, 2> eye_aspect_ratio68(const std::vector<cv::Point2f>& p) {
-    auto d = [](cv::Point2f a, cv::Point2f b) { return std::hypot(a.x - b.x, a.y - b.y); };
-    auto ear = [&](int s) {  // s..s+5 = outer corner, upper x2, inner corner, lower x2
-        const float h = d(p[s], p[s + 3]);
-        return h > 1e-3f ? (d(p[s + 1], p[s + 5]) + d(p[s + 2], p[s + 4])) / (2.f * h) : 0.f;
-    };
-    if (p.size() < 68) return {0.f, 0.f};
-    return {ear(36), ear(42)};
 }
 
 }  // namespace dms

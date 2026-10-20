@@ -32,18 +32,14 @@ struct FrameView {
     double t = 0;
     double fps = 0;
     std::optional<FaceDet> det;
-    const char* det_name = nullptr;
     bool det_fresh = false;  // detector ran on this frame
     std::optional<Roi> roi;
     std::optional<FaceMesh> mesh;
     std::optional<std::array<float, 2>> ear;
     std::optional<FaceAttrib> attrib;
-    std::optional<EyeGaze> gaze;
     std::optional<Blendshapes> blend;
-    std::optional<HeadPose> pose_pnp;
-    std::optional<Facemap> facemap;
-    std::optional<IrisGaze> iris;
-    std::optional<FusedGaze> fgaze;
+    std::optional<HeadPose> pose;
+    std::optional<FusedGaze> gaze;
     const EyeStateMachine* eyes = nullptr;
     const std::vector<ModelStat>* stats = nullptr;
 };

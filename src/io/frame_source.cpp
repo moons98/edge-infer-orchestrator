@@ -26,7 +26,7 @@ std::unique_ptr<FrameSource> FrameSource::open(const std::string& spec, int widt
     if (spec == "cam" || spec.rfind("cam:", 0) == 0) {
         const std::string id = spec == "cam" ? "0" : spec.substr(4);
         // fps <= 0: let the camera pick. The Rubik Pi IMX708 config only offers 14 fps and
-        // rejects any other fixed framerate at link time (docs/issues.md #16).
+        // rejects any other fixed framerate at link time.
         if (fps <= 0) src->fps_ = 14;
         const std::string rate = fps > 0 ? ",framerate=" + std::to_string(fps) + "/1" : "";
         // drop=true + max-buffers=1: always hand out the newest frame, never queue stale ones.
@@ -40,7 +40,7 @@ std::unique_ptr<FrameSource> FrameSource::open(const std::string& spec, int widt
     } else if (spec == "usb" || spec.rfind("usb:", 0) == 0) {
         const std::string dev = spec == "usb" ? "/dev/video2" : spec.substr(4);
         // Grab raw MJPEG and decode ourselves: 7.3 ms/frame at 720p vs ~19 ms when OpenCV's
-        // V4L2 backend converts (docs/measurements.md, webcam).
+        // V4L2 backend converts (measured on the board, C920).
         src->cap_.open(dev, cv::CAP_V4L2);
         src->cap_.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
         src->cap_.set(cv::CAP_PROP_FRAME_WIDTH, width);
