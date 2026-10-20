@@ -20,8 +20,13 @@ find_library(TFLITE_C tensorflowlite_c REQUIRED)
 find_library(QNN_TFLITE_DELEGATE QnnTFLiteDelegate PATHS /usr/lib REQUIRED)
 
 # Logic that does not depend on TFLite/OpenCV, testable on any machine.
-add_library(dms_logic STATIC src/dms/eye_state.cpp)
+add_library(dms_logic STATIC
+  src/dms/eye_state.cpp
+  src/orch/worker.cpp
+  src/orch/trace.cpp
+  src/orch/model_stat.cpp)
 target_include_directories(dms_logic PUBLIC src)
+target_link_libraries(dms_logic PUBLIC Threads::Threads)
 
 add_library(dms_core STATIC
   src/infer/tflite_model.cpp
@@ -30,6 +35,7 @@ add_library(dms_core STATIC
   src/models/head_pose.cpp
   src/io/frame_source.cpp
   src/io/capture.cpp
+  src/orch/pipeline.cpp
   src/ui/overlay.cpp)
 target_include_directories(dms_core PUBLIC src ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(dms_core PUBLIC dms_logic Threads::Threads ${OpenCV_LIBS} ${TFLITE_C} ${QNN_TFLITE_DELEGATE})
@@ -39,3 +45,6 @@ target_link_libraries(dms PRIVATE dms_core)
 
 add_executable(test_eye_state tests/test_eye_state.cpp)
 target_link_libraries(test_eye_state PRIVATE dms_logic)
+
+add_executable(test_orch tests/test_orch.cpp)
+target_link_libraries(test_orch PRIVATE dms_logic)

@@ -31,6 +31,7 @@ void CaptureThread::run() {
         cv::cvtColor(f.bgr, f.rgb, cv::COLOR_BGR2RGB);
         f.seq = seq;
         if (pace_) std::this_thread::sleep_until(start + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(f.t)));
+        f.wall = std::chrono::duration<double>(clock::now().time_since_epoch()).count();  // after pacing: "arrival"
 
         std::unique_lock<std::mutex> lk(mu_);
         if (!latest_only_) cv_.wait(lk, [&] { return !has_ || stop_; });

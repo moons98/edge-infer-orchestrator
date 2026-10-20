@@ -15,6 +15,7 @@ struct Frame {
     cv::Mat bgr, rgb;  // rgb feeds the models, bgr is drawn on
     double t = 0;      // source clock, seconds (capture time for live sources)
     long seq = -1;     // capture order, gaps = frames dropped before processing
+    double wall = 0;   // steady-clock seconds when the frame was ready (decoded)
 };
 
 // Reads and decodes frames on its own thread so a slow processing step does not slow the camera.

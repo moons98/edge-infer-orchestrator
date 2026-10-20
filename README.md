@@ -22,9 +22,13 @@ src/
   models/  face_models      pre/post-processing per model; head_pose: PnP head pose, gaze fusion
            geometry         rotated ROI crops
   dms/     eye_state        eye open/closed state machine (debounce, hysteresis, PERCLOS)
+  orch/    worker           one thread per device (CPU / GPU / NPU); models live on their device's worker
+           pipeline         per-frame flow between workers, rate gating, result mailboxes
+           trace            per-job timeline (Chrome trace JSON)
   io/      frame_source     MIPI camera, USB webcam, video file, image
+           capture          capture thread, keeps the newest frame
   ui/      overlay          drawing
-  main.cpp                  pipeline (single thread for now)
+  main.cpp                  CLI, eye state machine, overlay / display / logs
 tests/     unit tests for the logic in src/dms
 scripts/   board.sh         sync / build / run on the board; fetch_models.sh
 tools/     bench_devices.sh per-device latency (on the board), prep_video.py, ear_separation.py
@@ -57,6 +61,11 @@ scripts/board.sh run --source usb --display                 # USB webcam (1280x7
 scripts/board.sh run --source cam --display                 # MIPI camera (IMX708, 14 fps)
 scripts/board.sh run --source media/clip.avi --out out.avi --csv out.csv   # video file -> overlay video + per-frame log
 ```
+
+Video files run in lockstep (every frame to completion, same CSV on every run); add `--realtime`
+to feed a file like a 30 fps camera instead (frames are skipped when a worker is busy).
+`--trace out.json` writes a per-worker timeline that opens in https://ui.perfetto.dev.
+All threads are pinned to the big cores (4-7) by default; `--cpus ""` turns that off.
 
 `./build/dms --help` lists every option: model paths and devices (`--det-dev gpu`, `--attr-dev htp`, ...),
 per-model rates (`--det-hz`, `--bs-hz`, `--attr-hz`), `--realtime` to play files at their own frame rate,

@@ -1,12 +1,14 @@
-// DMS pipeline, step 1: capture thread + one processing thread with per-model rate gating
-// and sample-and-hold.
+// DMS demo: capture thread -> device workers (orch/pipeline.h) -> this thread.
 //
-//   frame -> [BlazeFace, det_hz]        -> ROI (only when not tracking, or to re-check)
-//         -> [landmark v2, every frame] -> ROI for next frame (tracking), EAR -> eye state machine
-//         -> [blendshapes, bs_hz]       -> eyeLook -> gaze (with PnP head pose)
-//         -> [face_attrib, attr_hz]     -> glasses / sunglasses / mask
+//   capture thread   : decode, keep the newest frame
+//   GPU worker       : BlazeFace (lost / det_hz) -> landmark v2 (every frame, tracking)
+//   CPU worker       : blendshapes (bs_hz) -> PnP head pose -> gaze
+//   NPU worker       : face_attrib (attr_hz)
+//   main thread      : eye state machine, overlay, display / recording, logs
 //
-// Each model keeps its latest result; the overlay and state machine read whatever is newest.
+// Each stage publishes its latest result; the main thread reads whatever is newest.
+
+#include <sched.h>
 
 #include <chrono>
 #include <cstdio>
@@ -23,8 +25,8 @@
 #include "dms/eye_state.h"
 #include "io/capture.h"
 #include "io/frame_source.h"
-#include "models/face_models.h"
-#include "models/head_pose.h"
+#include "orch/pipeline.h"
+#include "orch/trace.h"
 #include "ui/overlay.h"
 
 using namespace dms;
@@ -42,7 +44,8 @@ struct Args {
     double det_hz = 5, bs_hz = 30, attr_hz = 10;
     int width = 1280, height = 720, fps = 0;  // 0 = source default (camera picks, files use their own)
     bool display = false, realtime = false, verbose = false;
-    std::string out, csv;
+    std::string out, csv, trace;
+    std::string cpus = "4-7";  // QCS6490: 0-3 Cortex-A55, 4-6 A78, 7 A78 prime
     long max_frames = -1;
     double alarm_s = 10.0;
 };
@@ -60,6 +63,8 @@ void usage() {
         "  --display         show window (Wayland)\n"
         "  --out FILE.avi    write overlay video\n"
         "  --csv FILE.csv    per-frame log (EAR, eye state, head pose, gaze, attrib)\n"
+        "  --trace FILE.json per-job timeline of every worker (open in ui.perfetto.dev)\n"
+        "  --cpus LIST       pin all threads to these cores (default 4-7, the big cores; \"\" = no pinning)\n"
         "  --realtime        pace file input at its native fps and drop frames like a camera\n"
         "  --max-frames N    stop after N frames\n"
         "  --alarm-s S       eyes-closed seconds before alarm (default 10)\n"
@@ -94,6 +99,8 @@ Args parse(int argc, char** argv) {
         else if (k == "--display") a.display = true;
         else if (k == "--out") a.out = need(i);
         else if (k == "--csv") a.csv = need(i);
+        else if (k == "--trace") a.trace = need(i);
+        else if (k == "--cpus") a.cpus = need(i);
         else if (k == "--realtime") a.realtime = true;
         else if (k == "--max-frames") a.max_frames = std::stol(need(i));
         else if (k == "--alarm-s") a.alarm_s = std::stod(need(i));
@@ -104,10 +111,25 @@ Args parse(int argc, char** argv) {
     return a;
 }
 
-// Rate gate: due when at least one period has passed on the source clock.
-bool due(const ModelStat& s, double t) {
-    if (s.target_hz <= 0) return false;
-    return s.last_run_t < 0 || t - s.last_run_t >= 1.0 / s.target_hz - 1e-3;
+// "4-7" or "4,5,7". Threads created later inherit the mask.
+void pin_to_cpus(const std::string& list) {
+    if (list.empty()) return;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    size_t i = 0;
+    while (i < list.size()) {
+        int a = 0, b = 0, n = 0;
+        if (std::sscanf(list.c_str() + i, "%d-%d%n", &a, &b, &n) == 2) {
+        } else if (std::sscanf(list.c_str() + i, "%d%n", &a, &n) == 1) {
+            b = a;
+        } else {
+            throw std::invalid_argument("bad --cpus " + list);
+        }
+        for (int c = a; c <= b; ++c) CPU_SET(c, &set);
+        i += n;
+        if (i < list.size() && list[i] == ',') ++i;
+    }
+    if (sched_setaffinity(0, sizeof(set), &set) != 0) throw std::runtime_error("sched_setaffinity failed for --cpus " + list);
 }
 
 double now_s() {
@@ -119,31 +141,39 @@ double now_s() {
 int main(int argc, char** argv) try {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);  // stdout is usually a pipe (ssh, tee); keep log lines in order
     const Args a = parse(argc, argv);
+    // Before any thread starts: the workers sleep between jobs, and unpinned they tend to wake
+    // on the little cores (measured: landmark 4.5 ms on 4-7, 8.4 ms on 0-3, 7.5 ms unpinned).
+    pin_to_cpus(a.cpus);
     auto path = [&](const std::string& p) { return p.empty() || p[0] == '/' ? p : a.models + "/" + p; };
+
+    auto source = FrameSource::open(a.source, a.width, a.height, a.fps);
+    // Files without --realtime run every frame to completion (same result on every run).
+    const bool lockstep = !source->is_live() && !a.realtime;
+    std::printf("source: %s (%d fps)\n", source->description().c_str(), source->fps());
+
+    PipelineConfig pc;
+    pc.det_model = path(a.det_model);
+    pc.lm_model = path(a.lm_model);
+    pc.bs_model = a.bs_hz > 0 ? path(a.bs_model) : "";
+    pc.attr_model = a.attr_hz > 0 ? path(a.attr_model) : "";
+    pc.det_dev = device_from_string(a.det_dev);
+    pc.lm_dev = device_from_string(a.lm_dev);
+    pc.bs_dev = device_from_string(a.bs_dev);
+    pc.attr_dev = device_from_string(a.attr_dev);
+    pc.det_hz = a.det_hz;
+    pc.bs_hz = a.bs_hz;
+    pc.attr_hz = a.attr_hz;
+    pc.lm_hz = source->fps();
+    pc.lockstep = lockstep;
 
     std::printf("loading models...\n");
     const double t_load = now_s();
-    BlazeFaceDetector det(path(a.det_model), device_from_string(a.det_dev));
-    FaceLandmarker lm(path(a.lm_model), device_from_string(a.lm_dev));
-    std::unique_ptr<FaceBlendshapes> bs;
-    std::unique_ptr<FaceAttribNet> attr;
-    if (a.bs_hz > 0) bs = std::make_unique<FaceBlendshapes>(path(a.bs_model), device_from_string(a.bs_dev));
-    if (a.attr_hz > 0) attr = std::make_unique<FaceAttribNet>(path(a.attr_model), device_from_string(a.attr_dev));
-    PnPHeadPose pnp;
-    std::printf("models loaded in %.1fs\n", now_s() - t_load);
-    if (a.verbose) std::printf("%s", det.model().describe().c_str());
+    Trace trace(!a.trace.empty());
+    Pipeline pipe(pc, &trace);
+    std::printf("models loaded in %.1fs\n%s", now_s() - t_load, pipe.describe().c_str());
 
-    CaptureThread cap(FrameSource::open(a.source, a.width, a.height, a.fps), a.realtime);
+    CaptureThread cap(std::move(source), a.realtime);
     const FrameSource* src = &cap.source();
-    std::printf("source: %s (%d fps)\n", src->description().c_str(), src->fps());
-
-    // Stats slots; landmark has no rate of its own here (runs on every frame while tracking).
-    std::vector<ModelStat> stats(4);
-    enum { DET, LM, BS, ATTR };
-    stats[DET] = {"blazeface", to_string(device_from_string(a.det_dev)), a.det_hz};
-    stats[LM] = {"landmark", to_string(device_from_string(a.lm_dev)), static_cast<double>(src->fps())};
-    stats[BS] = {"blendshape", to_string(device_from_string(a.bs_dev)), a.bs_hz};
-    stats[ATTR] = {"face_attrib", to_string(device_from_string(a.attr_dev)), a.attr_hz};
 
     EyeStateConfig ecfg;
     ecfg.alarm_s = a.alarm_s;
@@ -161,105 +191,52 @@ int main(int argc, char** argv) try {
     }
     if (a.display) cv::namedWindow("dms", cv::WINDOW_AUTOSIZE);
 
-    std::optional<FaceDet> last_det;
-    bool det_ran = false;
-    int det_n = 0;
-    std::optional<Roi> roi;  // ROI for the next landmark run; set while tracking
-    std::optional<FaceMesh> mesh;
-    double mesh_t = -1;
-    std::optional<Blendshapes> blend;
-    std::optional<FaceAttrib> attrib;
-    std::optional<HeadPose> pose;
-    std::optional<FusedGaze> gaze;
-    constexpr double kLmScoreMin = 0.5;
-    constexpr double kMeshStaleS = 0.3;
-
     Frame frame;
-    double t = 0, fps = 0, last_log = -1;
-    long frames = 0;
+    double fps = 0, last_log = -1, lat_ema = 0;
+    long frames = 0, last_seq = -1;
     const double wall0 = now_s();
     double prev_wall = wall0;
 
     while (cap.next(frame)) {
         if (a.max_frames >= 0 && frames >= a.max_frames) break;
-        t = frame.t;
-        const cv::Mat& rgb = frame.rgb;
-        cv::Mat& bgr = frame.bgr;
-        det_ran = false;
-
-        // Face detector: re-acquire immediately when tracking is lost, otherwise at det_hz.
-        if (!roi || due(stats[DET], t)) {
-            auto dets = det.run(rgb);
-            det_ran = true;
-            det_n = static_cast<int>(dets.size());
-            stats[DET].record(t, det.last_ms());
-            if (!dets.empty()) {
-                last_det = dets[0];
-                if (!roi) roi = FaceLandmarker::roi_from_detection(*last_det);
-            } else {
-                last_det.reset();
-            }
-        }
-
-        // Landmarks on every frame we have a ROI; the mesh gives the next frame's ROI.
-        if (roi) {
-            FaceMesh m = lm.run(rgb, *roi);
-            stats[LM].record(t, lm.last_ms());
-            if (m.score >= kLmScoreMin) {
-                mesh = std::move(m);
-                mesh_t = t;
-                roi = FaceLandmarker::roi_from_mesh(*mesh);
-            } else {
-                roi.reset();
-            }
-        }
-        const bool mesh_fresh = mesh && t - mesh_t <= kMeshStaleS;
-        if (!mesh_fresh) mesh.reset();
-
-        if (bs && mesh && due(stats[BS], t)) {
-            blend = bs->run(*mesh);
-            stats[BS].record(t, bs->last_ms());
-        }
-        if (attr && mesh && due(stats[ATTR], t)) {
-            const Roi face = square_roi_from_points(mesh->pts, mesh->pts[33], mesh->pts[263], 1.1f);
-            attrib = attr->run(rgb, face);
-            stats[ATTR].record(t, attr->last_ms());
-        }
-        pose.reset();
-        gaze.reset();
-        if (mesh) {
-            HeadPose hp = pnp.estimate(*mesh, rgb.size());
-            if (hp.valid) pose = hp;
-        }
-        if (pose && blend && mesh) {
-            FusedGaze fg = fuse_gaze(*pose, *blend, *mesh);
-            if (fg.valid) gaze = fg;
-        }
-        if (!mesh) { attrib.reset(); blend.reset(); }
+        const bool accepted = pipe.submit(frame);
+        // Show each tracked frame once, on that frame's own image.
+        auto tr = accepted ? pipe.wait_track(frame.seq, 0.5) : pipe.track();
+        if (!tr || tr->seq <= last_seq) continue;
+        last_seq = tr->seq;
+        TrackResult& r = tr->value;
+        const double t = tr->frame_t;
+        cv::Mat& bgr = r.frame.bgr;
+        const auto fs = pipe.face();
+        const auto at = pipe.attrib();
+        const FaceState face = fs ? fs->value : FaceState{};
+        const std::optional<FaceAttrib> attrib = at ? std::optional<FaceAttrib>(at->value) : std::nullopt;
+        const double lat_ms = (tr->done_wall - r.frame.wall) * 1e3;  // frame ready -> landmarks published
+        lat_ema = frames == 0 ? lat_ms : 0.9 * lat_ema + 0.1 * lat_ms;
 
         std::optional<std::array<float, 2>> ear;
-        if (mesh) ear = eye_aspect_ratio(*mesh);
+        if (r.mesh) ear = eye_aspect_ratio(*r.mesh);
         eyes.update(t, ear ? std::optional<float>(((*ear)[0] + (*ear)[1]) / 2) : std::nullopt);
 
         if (csv) {
-            std::fprintf(csv, "%.4f,%d,", t, mesh ? 1 : 0);
+            std::fprintf(csv, "%.4f,%d,", t, r.mesh ? 1 : 0);
             if (ear) std::fprintf(csv, "%.4f,%.4f,%.4f,", (*ear)[0], (*ear)[1], ((*ear)[0] + (*ear)[1]) / 2);
             else std::fprintf(csv, ",,,");
             std::fprintf(csv, "%s,%.3f,%d,%.4f,", to_string(eyes.state()), eyes.closed_duration(), eyes.alarm(), eyes.perclos());
-            if (det_ran) std::fprintf(csv, "1,%d,%.3f,", det_n, last_det ? last_det->score : 0.f);
+            if (r.det_ran) std::fprintf(csv, "1,%d,%.3f,", r.det_n, r.det ? r.det->score : 0.f);
             else std::fprintf(csv, "0,,,");
             // blendshapes 9, 10 eyeBlink L/R, 25 jawOpen; 11..18 eyeLookDown/In/Out/Up L/R (L = subject's left)
-            if (blend) {
-                const auto& v = blend->v;
+            if (face.blend) {
+                const auto& v = face.blend->v;
                 std::fprintf(csv, "%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,", v[Blendshapes::kEyeBlinkLeft],
                              v[Blendshapes::kEyeBlinkRight], v[Blendshapes::kJawOpen], v[11], v[12], v[17], v[18], v[13], v[14],
                              v[15], v[16]);
             } else {
                 std::fprintf(csv, ",,,,,,,,,,,");
             }
-            if (pose) std::fprintf(csv, "%.2f,%.2f,%.2f,", pose->yaw, pose->pitch, pose->roll);
+            if (face.pose) std::fprintf(csv, "%.2f,%.2f,%.2f,", face.pose->yaw, face.pose->pitch, face.pose->roll);
             else std::fprintf(csv, ",,,");
-            if (gaze) std::fprintf(csv, "%.2f,%.2f,%d,", gaze->yaw, gaze->pitch, gaze->eye_used);
+            if (face.gaze) std::fprintf(csv, "%.2f,%.2f,%d,", face.gaze->yaw, face.gaze->pitch, face.gaze->eye_used);
             else std::fprintf(csv, ",,,");
             if (attrib) std::fprintf(csv, "%.3f,%.3f,%.3f\n", attrib->glasses, attrib->sunglasses, attrib->mask);
             else std::fprintf(csv, ",,\n");
@@ -269,20 +246,22 @@ int main(int argc, char** argv) try {
         const double dt = wall - prev_wall;
         prev_wall = wall;
         if (dt > 0) fps = fps == 0 ? 1 / dt : 0.9 * fps + 0.1 / dt;
+        const auto stats = pipe.stats();
 
         if (a.display || !a.out.empty()) {
+            TraceScope ts(&trace, "main", "overlay+output", r.frame.seq);
             FrameView v;
             v.t = t;
             v.fps = fps;
-            v.det = last_det;
-            v.det_fresh = det_ran;
-            v.roi = roi;
-            v.mesh = mesh;
+            v.det = r.det;
+            v.det_fresh = r.det_ran;
+            v.roi = r.roi;
+            v.mesh = r.mesh;
             v.ear = ear;
             v.attrib = attrib;
-            v.blend = blend;
-            v.pose = pose;
-            v.gaze = gaze;
+            v.blend = face.blend;
+            v.pose = face.pose;
+            v.gaze = face.gaze;
             v.eyes = &eyes;
             v.stats = &stats;
             draw_overlay(bgr, v);
@@ -299,24 +278,29 @@ int main(int argc, char** argv) try {
 
         if (t - last_log >= 2.0) {
             last_log = t;
-            std::printf("t=%6.1f fps=%5.1f drop=%ld eyes=%-7s closed=%4.1fs alarm=%d ear=%s |", t, fps, cap.dropped(),
-                        to_string(eyes.state()), eyes.closed_duration(), eyes.alarm(), ear ? std::to_string(((*ear)[0] + (*ear)[1]) / 2).substr(0, 5).c_str() : "-");
+            // lag = how many frames behind the shown frame the CPU / NPU results are (sample-and-hold).
+            std::printf("t=%6.1f fps=%5.1f drop cap=%ld pipe=%ld lat=%.1fms lag bs=%ld attr=%ld eyes=%-7s ear=%s |", t, fps,
+                        cap.dropped(), pipe.dropped(), lat_ema, fs ? r.frame.seq - fs->seq : -1L,
+                        at ? r.frame.seq - at->seq : -1L, to_string(eyes.state()),
+                        ear ? std::to_string(((*ear)[0] + (*ear)[1]) / 2).substr(0, 5).c_str() : "-");
             for (const auto& s : stats)
                 if (s.runs) std::printf(" %s:%s %.1fms %.0fHz", s.name.c_str(), s.device.c_str(), s.ema_ms, s.measured_hz(t));
             std::printf("\n");
-            std::fflush(stdout);
         }
-
         ++frames;
     }
 
     cap.stop();
     if (csv) std::fclose(csv);
     const double wall = now_s() - wall0;
-    std::printf("done: %ld frames processed in %.1fs (%.1f fps), captured %ld (%.1f fps), dropped %ld\n", frames, wall,
-                frames / wall, cap.captured(), cap.captured() / wall, cap.dropped());
-    for (const auto& s : stats)
+    std::printf("done: %ld frames shown in %.1fs (%.1f fps), captured %ld (%.1f fps), dropped capture %ld pipeline %ld\n",
+                frames, wall, frames / wall, cap.captured(), cap.captured() / wall, cap.dropped(), pipe.dropped());
+    for (const auto& s : pipe.stats())
         if (s.runs) std::printf("  %-12s %-8s runs=%-5ld ema=%.2fms\n", s.name.c_str(), s.device.c_str(), s.runs, s.ema_ms);
+    if (trace.enabled()) {
+        trace.write_json(a.trace);
+        std::printf("trace: %s\n", a.trace.c_str());
+    }
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "error: %s\n", e.what());
