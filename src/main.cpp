@@ -1,4 +1,5 @@
-// DMS pipeline, step 1: single thread, per-model rate gating with sample-and-hold.
+// DMS pipeline, step 1: capture thread + one processing thread with per-model rate gating
+// and sample-and-hold.
 //
 //   frame -> [BlazeFace, det_hz]        -> ROI (only when not tracking, or to re-check)
 //         -> [landmark v2, every frame] -> ROI for next frame (tracking), EAR -> eye state machine
@@ -20,6 +21,7 @@
 #include <opencv2/videoio.hpp>
 
 #include "dms/eye_state.h"
+#include "io/capture.h"
 #include "io/frame_source.h"
 #include "models/face_models.h"
 #include "models/head_pose.h"
@@ -58,7 +60,7 @@ void usage() {
         "  --display         show window (Wayland)\n"
         "  --out FILE.avi    write overlay video\n"
         "  --csv FILE.csv    per-frame log (EAR, eye state, head pose, gaze, attrib)\n"
-        "  --realtime        pace file input at its native fps\n"
+        "  --realtime        pace file input at its native fps and drop frames like a camera\n"
         "  --max-frames N    stop after N frames\n"
         "  --alarm-s S       eyes-closed seconds before alarm (default 10)\n"
         "  --verbose         print model tensor info");
@@ -131,7 +133,8 @@ int main(int argc, char** argv) try {
     std::printf("models loaded in %.1fs\n", now_s() - t_load);
     if (a.verbose) std::printf("%s", det.model().describe().c_str());
 
-    auto src = FrameSource::open(a.source, a.width, a.height, a.fps);
+    CaptureThread cap(FrameSource::open(a.source, a.width, a.height, a.fps), a.realtime);
+    const FrameSource* src = &cap.source();
     std::printf("source: %s (%d fps)\n", src->description().c_str(), src->fps());
 
     // Stats slots; landmark has no rate of its own here (runs on every frame while tracking).
@@ -171,15 +174,17 @@ int main(int argc, char** argv) try {
     constexpr double kLmScoreMin = 0.5;
     constexpr double kMeshStaleS = 0.3;
 
-    cv::Mat bgr, rgb;
+    Frame frame;
     double t = 0, fps = 0, last_log = -1;
     long frames = 0;
     const double wall0 = now_s();
     double prev_wall = wall0;
 
-    while (src->read(bgr, t)) {
+    while (cap.next(frame)) {
         if (a.max_frames >= 0 && frames >= a.max_frames) break;
-        cv::cvtColor(bgr, rgb, cv::COLOR_BGR2RGB);
+        t = frame.t;
+        const cv::Mat& rgb = frame.rgb;
+        cv::Mat& bgr = frame.bgr;
         det_ran = false;
 
         // Face detector: re-acquire immediately when tracking is lost, otherwise at det_hz.
@@ -294,24 +299,22 @@ int main(int argc, char** argv) try {
 
         if (t - last_log >= 2.0) {
             last_log = t;
-            std::printf("t=%6.1f fps=%5.1f eyes=%-7s closed=%4.1fs alarm=%d ear=%s |", t, fps, to_string(eyes.state()),
-                        eyes.closed_duration(), eyes.alarm(), ear ? std::to_string(((*ear)[0] + (*ear)[1]) / 2).substr(0, 5).c_str() : "-");
+            std::printf("t=%6.1f fps=%5.1f drop=%ld eyes=%-7s closed=%4.1fs alarm=%d ear=%s |", t, fps, cap.dropped(),
+                        to_string(eyes.state()), eyes.closed_duration(), eyes.alarm(), ear ? std::to_string(((*ear)[0] + (*ear)[1]) / 2).substr(0, 5).c_str() : "-");
             for (const auto& s : stats)
                 if (s.runs) std::printf(" %s:%s %.1fms %.0fHz", s.name.c_str(), s.device.c_str(), s.ema_ms, s.measured_hz(t));
             std::printf("\n");
             std::fflush(stdout);
         }
 
-        if (a.realtime && !src->is_live()) {
-            const double ahead = t - (now_s() - wall0);
-            if (ahead > 0) std::this_thread::sleep_for(std::chrono::duration<double>(ahead));
-        }
         ++frames;
     }
 
+    cap.stop();
     if (csv) std::fclose(csv);
     const double wall = now_s() - wall0;
-    std::printf("done: %ld frames in %.1fs (%.1f fps)\n", frames, wall, frames / wall);
+    std::printf("done: %ld frames processed in %.1fs (%.1f fps), captured %ld (%.1f fps), dropped %ld\n", frames, wall,
+                frames / wall, cap.captured(), cap.captured() / wall, cap.dropped());
     for (const auto& s : stats)
         if (s.runs) std::printf("  %-12s %-8s runs=%-5ld ema=%.2fms\n", s.name.c_str(), s.device.c_str(), s.runs, s.ema_ms);
     return 0;

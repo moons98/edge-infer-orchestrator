@@ -1,0 +1,54 @@
+#pragma once
+
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <thread>
+
+#include <opencv2/core.hpp>
+
+#include "io/frame_source.h"
+
+namespace dms {
+
+struct Frame {
+    cv::Mat bgr, rgb;  // rgb feeds the models, bgr is drawn on
+    double t = 0;      // source clock, seconds (capture time for live sources)
+    long seq = -1;     // capture order, gaps = frames dropped before processing
+};
+
+// Reads and decodes frames on its own thread so a slow processing step does not slow the camera.
+//   latest_only = true  (live camera, or a file paced in real time): keep only the newest frame;
+//                       a frame replaced before anyone took it counts as dropped.
+//   latest_only = false (file as fast as possible): decode one frame ahead, never drop, so
+//                       results are the same on every run.
+// With `realtime`, a non-live source is paced at its nominal fps (simulates a camera).
+class CaptureThread {
+public:
+    CaptureThread(std::unique_ptr<FrameSource> src, bool realtime);
+    ~CaptureThread();
+    CaptureThread(const CaptureThread&) = delete;
+    CaptureThread& operator=(const CaptureThread&) = delete;
+
+    // Blocks until a frame newer than the last one returned is ready. False at end of stream.
+    bool next(Frame& out);
+    void stop();
+
+    const FrameSource& source() const { return *src_; }
+    long captured() const;
+    long dropped() const;
+
+private:
+    void run();
+
+    std::unique_ptr<FrameSource> src_;
+    const bool latest_only_, pace_;
+    std::thread th_;
+    mutable std::mutex mu_;
+    std::condition_variable cv_;
+    Frame slot_;
+    bool has_ = false, eof_ = false, stop_ = false;
+    long captured_ = 0, dropped_ = 0;
+};
+
+}  // namespace dms

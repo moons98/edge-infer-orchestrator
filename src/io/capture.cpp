@@ -1,0 +1,71 @@
+#include "io/capture.h"
+
+#include <chrono>
+
+#include <opencv2/imgproc.hpp>
+
+namespace dms {
+
+CaptureThread::CaptureThread(std::unique_ptr<FrameSource> src, bool realtime)
+    : src_(std::move(src)), latest_only_(src_->is_live() || realtime), pace_(realtime && !src_->is_live()) {
+    th_ = std::thread(&CaptureThread::run, this);
+}
+
+CaptureThread::~CaptureThread() { stop(); }
+
+void CaptureThread::stop() {
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        stop_ = true;
+    }
+    cv_.notify_all();
+    if (th_.joinable()) th_.join();
+}
+
+void CaptureThread::run() {
+    using clock = std::chrono::steady_clock;
+    const auto start = clock::now();
+    for (long seq = 0;; ++seq) {
+        Frame f;
+        if (!src_->read(f.bgr, f.t)) break;
+        cv::cvtColor(f.bgr, f.rgb, cv::COLOR_BGR2RGB);
+        f.seq = seq;
+        if (pace_) std::this_thread::sleep_until(start + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(f.t)));
+
+        std::unique_lock<std::mutex> lk(mu_);
+        if (!latest_only_) cv_.wait(lk, [&] { return !has_ || stop_; });
+        if (stop_) return;
+        if (has_) ++dropped_;
+        slot_ = std::move(f);
+        has_ = true;
+        ++captured_;
+        lk.unlock();
+        cv_.notify_all();
+    }
+    std::lock_guard<std::mutex> lk(mu_);
+    eof_ = true;
+    cv_.notify_all();
+}
+
+bool CaptureThread::next(Frame& out) {
+    std::unique_lock<std::mutex> lk(mu_);
+    cv_.wait(lk, [&] { return has_ || eof_ || stop_; });
+    if (!has_) return false;
+    out = std::move(slot_);
+    has_ = false;
+    lk.unlock();
+    cv_.notify_all();  // file mode: let the reader decode the next frame
+    return true;
+}
+
+long CaptureThread::captured() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return captured_;
+}
+
+long CaptureThread::dropped() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return dropped_;
+}
+
+}  // namespace dms

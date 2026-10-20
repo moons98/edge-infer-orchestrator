@@ -12,6 +12,7 @@ add_compile_options(-Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initi
 # indirect deps fails.
 add_link_options(-Wl,--allow-shlib-undefined)
 
+find_package(Threads REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs videoio highgui calib3d)
 
 # Board packages: libtensorflow-lite-qcom-dev, libqnn-dev (QnnTFLiteDelegate.h).
@@ -28,9 +29,10 @@ add_library(dms_core STATIC
   src/models/face_models.cpp
   src/models/head_pose.cpp
   src/io/frame_source.cpp
+  src/io/capture.cpp
   src/ui/overlay.cpp)
 target_include_directories(dms_core PUBLIC src ${OpenCV_INCLUDE_DIRS})
-target_link_libraries(dms_core PUBLIC dms_logic ${OpenCV_LIBS} ${TFLITE_C} ${QNN_TFLITE_DELEGATE})
+target_link_libraries(dms_core PUBLIC dms_logic Threads::Threads ${OpenCV_LIBS} ${TFLITE_C} ${QNN_TFLITE_DELEGATE})
 
 add_executable(dms src/main.cpp)
 target_link_libraries(dms PRIVATE dms_core)
