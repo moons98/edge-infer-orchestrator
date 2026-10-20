@@ -1,0 +1,22 @@
+# Bring-up workspace: downloaded models, test videos, logs, one-off experiment scripts
+bringup/
+
+# Files handed to teammates (models, face videos)
+handoff/
+
+# Working notes (worklog, measurements, issues)
+docs/
+
+# Build outputs
+build/
+__pycache__/
+
+# Large or private artifacts, wherever they end up
+*.avi
+*.mp4
+*.mov
+*.tflite
+*.dlc
+*.bin
+*.npz
+*.npy

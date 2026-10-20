@@ -1,0 +1,100 @@
+#include "io/frame_source.h"
+
+#include <chrono>
+#include <stdexcept>
+
+#include <opencv2/imgcodecs.hpp>
+
+namespace dms {
+
+namespace {
+
+bool ends_with(const std::string& s, const std::string& suffix) {
+    return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+double now_s() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+}  // namespace
+
+std::unique_ptr<FrameSource> FrameSource::open(const std::string& spec, int width, int height, int fps) {
+    auto src = std::unique_ptr<FrameSource>(new FrameSource());
+    src->fps_ = fps > 0 ? fps : 30;
+
+    if (spec == "cam" || spec.rfind("cam:", 0) == 0) {
+        const std::string id = spec == "cam" ? "0" : spec.substr(4);
+        // fps <= 0: let the camera pick. The Rubik Pi IMX708 config only offers 14 fps and
+        // rejects any other fixed framerate at link time (docs/issues.md #16).
+        if (fps <= 0) src->fps_ = 14;
+        const std::string rate = fps > 0 ? ",framerate=" + std::to_string(fps) + "/1" : "";
+        // drop=true + max-buffers=1: always hand out the newest frame, never queue stale ones.
+        const std::string pipe = "qtiqmmfsrc camera=" + id + " ! video/x-raw,format=NV12,width=" + std::to_string(width) +
+                                 ",height=" + std::to_string(height) + rate +
+                                 " ! videoconvert ! video/x-raw,format=BGR ! appsink drop=true max-buffers=1 sync=false";
+        src->cap_.open(pipe, cv::CAP_GSTREAMER);
+        src->live_ = true;
+        src->desc_ = "camera " + id + " " + std::to_string(width) + "x" + std::to_string(height) + "@" +
+                     (fps > 0 ? std::to_string(fps) : "auto");
+    } else if (spec == "usb" || spec.rfind("usb:", 0) == 0) {
+        const std::string dev = spec == "usb" ? "/dev/video2" : spec.substr(4);
+        // Grab raw MJPEG and decode ourselves: 7.3 ms/frame at 720p vs ~19 ms when OpenCV's
+        // V4L2 backend converts (docs/measurements.md, webcam).
+        src->cap_.open(dev, cv::CAP_V4L2);
+        src->cap_.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
+        src->cap_.set(cv::CAP_PROP_FRAME_WIDTH, width);
+        src->cap_.set(cv::CAP_PROP_FRAME_HEIGHT, height);
+        src->cap_.set(cv::CAP_PROP_FPS, fps > 0 ? fps : 30);
+        src->cap_.set(cv::CAP_PROP_CONVERT_RGB, 0);
+        src->cap_.set(cv::CAP_PROP_BUFFERSIZE, 1);
+        src->mjpeg_ = true;
+        src->live_ = true;
+        if (fps <= 0) src->fps_ = 30;
+        src->desc_ = "usb " + dev + " MJPEG " + std::to_string(width) + "x" + std::to_string(height);
+    } else if (spec.rfind("gst:", 0) == 0) {
+        src->cap_.open(spec.substr(4), cv::CAP_GSTREAMER);
+        src->live_ = true;
+        src->desc_ = spec;
+    } else if (ends_with(spec, ".jpg") || ends_with(spec, ".jpeg") || ends_with(spec, ".png")) {
+        src->still_ = cv::imread(spec, cv::IMREAD_COLOR);
+        if (src->still_.empty()) throw std::runtime_error("cannot read image " + spec);
+        src->desc_ = "image " + spec + " @" + std::to_string(fps) + "fps";
+        return src;
+    } else {
+        src->cap_.open(spec);
+        const double f = src->cap_.get(cv::CAP_PROP_FPS);
+        if (f > 0) src->fps_ = static_cast<int>(f + 0.5);
+        src->desc_ = "video " + spec;
+    }
+    if (!src->cap_.isOpened()) throw std::runtime_error("cannot open source: " + spec);
+    return src;
+}
+
+bool FrameSource::read(cv::Mat& bgr, double& t) {
+    if (!still_.empty()) {
+        bgr = still_.clone();
+        t = static_cast<double>(frame_idx_++) / fps_;
+        return true;
+    }
+    if (mjpeg_) {
+        cv::Mat raw;
+        if (!cap_.read(raw) || raw.empty()) return false;
+        bgr = cv::imdecode(raw, cv::IMREAD_COLOR);
+        if (bgr.empty()) return false;
+    } else if (!cap_.read(bgr) || bgr.empty()) {
+        return false;
+    }
+    if (live_) {
+        const double n = now_s();
+        if (t0_ < 0) t0_ = n;
+        t = n - t0_;
+    } else {
+        // Frame index based: CAP_PROP_POS_MSEC is unreliable for some containers.
+        t = static_cast<double>(frame_idx_) / fps_;
+    }
+    ++frame_idx_;
+    return true;
+}
+
+}  // namespace dms
