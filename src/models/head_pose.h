@@ -5,6 +5,7 @@
 
 #include <opencv2/core.hpp>
 
+#include "dms/eye_select.h"
 #include "models/face_models.h"
 
 // Head pose: fit MediaPipe's canonical 3D face to the v2 landmarks (cv::solvePnP), CPU only.
@@ -27,14 +28,12 @@ public:
     HeadPose estimate(const FaceMesh& mesh, cv::Size frame) const;
 };
 
-// Final gaze: head pose (PnP) + eye-in-head from blendshape eyeLook coefficients.
+// Final gaze: head pose (PnP) + eye-in-head from blendshape eyeLook coefficients of the eyes
+// `use` allows (EyeSelector: both, the nearer eye, or none = head direction only).
 // eyeLook is 0..1 per direction, not an angle; the gains below are rough (fit against the
 // dropped eyegaze model on one test video) and should be replaced by a per-user calibration.
-//   |head yaw| > near_eye_deg : use only the eye closer to the camera (far eye is foreshortened)
-//   |head yaw| > head_only_deg: ignore the eyes, gaze = head direction
 struct GazeFusionConfig {
     float gain_h = 38.f, gain_up = 30.f, gain_down = 60.f;  // deg per unit eyeLook
-    float near_eye_deg = 20.f, head_only_deg = 45.f;
 };
 struct FusedGaze {
     bool valid = false;
@@ -43,6 +42,7 @@ struct FusedGaze {
     int eye_used = -1;                     // -1 both, 0 image-left eye, 1 image-right eye, 2 head only
     cv::Point2f origin, dir2d;             // drawing: from the nose bridge, image-plane direction
 };
-FusedGaze fuse_gaze(const HeadPose& head, const Blendshapes& bs, const FaceMesh& mesh, const GazeFusionConfig& cfg = {});
+FusedGaze fuse_gaze(const HeadPose& head, const Blendshapes& bs, const FaceMesh& mesh, EyeUse use,
+                    const GazeFusionConfig& cfg = {});
 
 }  // namespace dms

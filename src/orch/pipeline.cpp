@@ -285,6 +285,7 @@ void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Size frame
     FaceState s;
     if (!mesh) {
         blend_.reset();
+        eye_sel_.reset();
         face_.put(s, from, Trace::now());
         notify_published();
         return;
@@ -301,9 +302,12 @@ void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Size frame
     {
         TraceScope ts(trace_, cpu_w_->name(), "pnp+gaze", from.seq);
         const HeadPose hp = pnp_.estimate(*mesh, frame);
-        if (hp.valid) s.pose = hp;
+        if (hp.valid) {
+            s.pose = hp;
+            s.eye_use = eye_sel_.update(from.t, hp.yaw);
+        }
         if (s.pose && blend_) {
-            const FusedGaze g = fuse_gaze(*s.pose, *blend_, *mesh);
+            const FusedGaze g = fuse_gaze(*s.pose, *blend_, *mesh, s.eye_use);
             if (g.valid) s.gaze = g;
         }
     }

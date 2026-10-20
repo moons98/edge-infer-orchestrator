@@ -72,7 +72,8 @@ HeadPose PnPHeadPose::estimate(const FaceMesh& mesh, cv::Size frame) const {
 
 // ---- gaze -----------------------------------------------------------------------
 
-FusedGaze fuse_gaze(const HeadPose& head, const Blendshapes& bs, const FaceMesh& mesh, const GazeFusionConfig& cfg) {
+FusedGaze fuse_gaze(const HeadPose& head, const Blendshapes& bs, const FaceMesh& mesh, EyeUse use,
+                    const GazeFusionConfig& cfg) {
     FusedGaze g;
     if (!head.valid || mesh.pts.size() < 468) return g;
     const auto& v = bs.v;
@@ -81,16 +82,13 @@ FusedGaze fuse_gaze(const HeadPose& head, const Blendshapes& bs, const FaceMesh&
     const float h0 = v[14] - v[16], h1 = v[15] - v[13];
     const float v0 = v[18] - v[12], v1 = v[17] - v[11];
     float h, vv;
-    if (std::abs(head.yaw) > cfg.head_only_deg) {
-        h = vv = 0.f;
-        g.eye_used = 2;
-    } else if (head.yaw < -cfg.near_eye_deg) {  // turned toward image left: image-right eye is nearer
-        h = h1, vv = v1, g.eye_used = 1;
-    } else if (head.yaw > cfg.near_eye_deg) {
-        h = h0, vv = v0, g.eye_used = 0;
-    } else {
-        h = (h0 + h1) / 2, vv = (v0 + v1) / 2;
+    switch (use) {
+        case EyeUse::NONE: h = vv = 0.f; break;
+        case EyeUse::IMG_RIGHT: h = h1, vv = v1; break;
+        case EyeUse::IMG_LEFT: h = h0, vv = v0; break;
+        case EyeUse::BOTH: h = (h0 + h1) / 2, vv = (v0 + v1) / 2; break;
     }
+    g.eye_used = static_cast<int>(use);
     g.eye_yaw = h * cfg.gain_h;
     g.eye_pitch = vv * (vv > 0 ? cfg.gain_up : cfg.gain_down);
 

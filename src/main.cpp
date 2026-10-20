@@ -274,7 +274,17 @@ int main(int argc, char** argv) try {
         DmsInput din;
         din.t = t;
         din.face = r.mesh.has_value();
-        if (ear) din.ear = ((*ear)[0] + (*ear)[1]) / 2;
+        // EAR of the eyes the head yaw allows (the far eye is foreshortened when turned).
+        if (ear && fs && fs->seq == r.mesh_seq) {
+            switch (face.eye_use) {
+                case EyeUse::BOTH: din.ear = ((*ear)[0] + (*ear)[1]) / 2; break;
+                case EyeUse::IMG_LEFT: din.ear = (*ear)[0]; break;
+                case EyeUse::IMG_RIGHT: din.ear = (*ear)[1]; break;
+                case EyeUse::NONE: break;
+            }
+        } else if (ear) {
+            din.ear = ((*ear)[0] + (*ear)[1]) / 2;  // no head pose for this mesh yet
+        }
         if (face.gaze) din.gaze = Angles{face.gaze->yaw, face.gaze->pitch};
         if (face.pose) din.head = Angles{face.pose->yaw, face.pose->pitch};
         if (attrib) din.attrib = AccessoryProbs{attrib->glasses, attrib->sunglasses, attrib->mask};

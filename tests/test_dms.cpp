@@ -3,10 +3,12 @@
 #include <cstdio>
 #include <functional>
 #include <optional>
+#include <vector>
 
 #include "dms/accessories.h"
 #include "dms/alerts.h"
 #include "dms/dms_monitor.h"
+#include "dms/eye_select.h"
 #include "dms/gaze_zone.h"
 #include "dms/presence.h"
 
@@ -207,6 +209,49 @@ int main() {
             s.update(i);
         });
         check(!s.present() && s.alerts().shown() == Alert::NONE, "monitor: driver leaves -> ABSENT, no alerts");
+    }
+    {
+        // Slow head turn 0 -> 55 -> 0 deg: each boundary crossed exactly once each way.
+        EyeSelector sel;
+        std::vector<EyeUse> seq;
+        double t = 0;
+        auto feed = [&](float yaw) {
+            const EyeUse u = sel.update(t += 1.0 / 30, yaw);
+            if (seq.empty() || seq.back() != u) seq.push_back(u);
+        };
+        for (int i = 0; i <= 550; ++i) feed(i * 0.1f);
+        for (int i = 550; i >= 0; --i) feed(i * 0.1f);
+        check(seq == std::vector<EyeUse>({EyeUse::BOTH, EyeUse::IMG_LEFT, EyeUse::NONE, EyeUse::IMG_LEFT, EyeUse::BOTH}),
+              "eye select: slow turn right and back changes once per boundary");
+        seq.clear();
+        sel.reset();
+        for (int i = 0; i <= 550; ++i) feed(-i * 0.1f);
+        check(seq.size() == 3 && seq[1] == EyeUse::IMG_RIGHT, "eye select: turning left uses the image-right eye");
+        // Jitter around both boundaries (+-3 deg) never flips.
+        EyeSelector j;
+        int flips = 0;
+        double tj = 0;
+        for (int i = 0; i < 10; ++i) j.update(tj += 1.0 / 30, 30);  // into near-eye
+        EyeUse last = j.value();
+        for (int i = 0; i < 300; ++i) {
+            const EyeUse u = j.update(tj += 1.0 / 30, i % 2 ? 22.f : 28.f);
+            flips += u != last;
+            last = u;
+        }
+        for (int i = 0; i < 300; ++i) {
+            const EyeUse u = j.update(tj += 1.0 / 30, i % 2 ? 39.f : 45.f);
+            flips += u != last;
+            last = u;
+        }
+        check(flips <= 1, "eye select: jitter at 25 and 42 deg flips at most once");
+        // A single-frame yaw spike (44 -> 34 -> 44, as PnP does near 45 deg) does not flip.
+        EyeSelector k;
+        double tk = 0;
+        for (int i = 0; i < 30; ++i) k.update(tk += 1.0 / 30, 45);
+        const EyeUse before = k.value();
+        k.update(tk += 1.0 / 30, 34);
+        const EyeUse during = k.update(tk += 1.0 / 30, 44);
+        check(before == EyeUse::NONE && during == EyeUse::NONE, "eye select: one-frame yaw spike ignored (hold 0.15s)");
     }
     std::printf(failures ? "%d failed\n" : "all passed\n", failures);
     return failures ? 1 : 0;

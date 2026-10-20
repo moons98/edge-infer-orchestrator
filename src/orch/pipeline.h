@@ -51,6 +51,7 @@ struct FaceState {
     std::optional<Blendshapes> blend;  // held between blendshape runs
     std::optional<HeadPose> pose;
     std::optional<FusedGaze> gaze;
+    EyeUse eye_use = EyeUse::BOTH;  // which eyes this frame's head yaw allows (EAR and eyeLook)
 };
 
 // Device workers and the per-frame flow between them:
@@ -116,8 +117,9 @@ private:
     std::optional<FaceMesh> mesh_;
     Stamp mesh_from_;            // frame the held mesh came from
     bool face_cleared_ = false;  // CPU stage already told there is no face
-    // Held blendshapes, touched only on the CPU worker.
+    // Held blendshapes and the eye choice, touched only on the CPU worker.
     std::optional<Blendshapes> blend_;
+    EyeSelector eye_sel_;
 
     Mailbox<TrackResult> track_;
     Mailbox<FaceState> face_;
