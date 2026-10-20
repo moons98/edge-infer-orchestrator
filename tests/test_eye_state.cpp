@@ -41,19 +41,19 @@ int main() {
     {
         EyeStateMachine m;
         feed(m, 0, 1, 30, kOpen);
-        feed(m, 1, 10.5, 30, kClosed);
-        check(m.state() == EyeState::CLOSED && !m.alarm(), "9.5s closed -> no alarm yet");
-        feed(m, 10.5, 11.5, 30, kClosed);
-        check(m.alarm(), "10.5s closed -> alarm");
-        check(std::fabs(m.closed_duration() - 10.47) < 0.1, "closed timer counts from closure start (incl. debounce)");
-        feed(m, 11.5, 12, 30, kOpen);
+        feed(m, 1, 3.9, 30, kClosed);
+        check(m.state() == EyeState::CLOSED && !m.alarm(), "2.9s closed -> no alarm yet");
+        feed(m, 3.9, 4.1, 30, kClosed);
+        check(m.alarm(), "3.1s closed -> alarm");
+        check(std::fabs(m.closed_duration() - 3.07) < 0.1, "closed timer counts from closure start (incl. debounce)");
+        feed(m, 4.1, 5, 30, kOpen);
         check(m.state() == EyeState::OPEN && !m.alarm(), "eyes open -> alarm cleared");
     }
     {
         // Same scenario at 10 Hz: timing must not depend on the update rate.
         EyeStateMachine m;
         feed(m, 0, 1, 10, kOpen);
-        feed(m, 1, 11.2, 10, kClosed);
+        feed(m, 1, 4.2, 10, kClosed);
         check(m.alarm(), "alarm also at 10Hz updates");
     }
     {
@@ -70,14 +70,14 @@ int main() {
         // Missing data: a short gap keeps state, a long gap -> UNKNOWN with the timer frozen.
         EyeStateMachine m;
         feed(m, 0, 1, 30, kOpen);
-        feed(m, 1, 5, 30, kClosed);
-        feed(m, 5, 5.3, 30, kNone);
+        feed(m, 1, 2.5, 30, kClosed);
+        feed(m, 2.5, 2.8, 30, kNone);
         check(m.state() == EyeState::CLOSED, "0.3s gap keeps CLOSED");
-        feed(m, 5.3, 8, 30, kNone);
+        feed(m, 2.8, 5, 30, kNone);
         check(m.state() == EyeState::UNKNOWN && !m.alarm(), "long gap -> UNKNOWN, no alarm from missing data");
         const double frozen = m.closed_duration();
-        check(frozen > 3.5 && frozen < 4.5, "closed timer frozen during UNKNOWN");
-        feed(m, 8, 15, 30, kClosed);
+        check(frozen > 1.5 && frozen < 2.5, "closed timer frozen during UNKNOWN");
+        feed(m, 5, 7, 30, kClosed);
         check(m.alarm(), "closure resumes after gap and reaches alarm");
     }
     {
@@ -85,6 +85,30 @@ int main() {
         EyeStateMachine m;
         feed(m, 0, 60, 30, [](double t) { return std::optional<float>(std::fmod(t, 10) < 3 ? 0.10f : 0.30f); });
         check(std::fabs(m.perclos() - 0.3) < 0.03, "PERCLOS ~= 30%");
+    }
+    {
+        // EAR 0.19 = eyes looking down with the camera below the face: must stay OPEN.
+        EyeStateMachine m;
+        feed(m, 0, 1, 30, kOpen);
+        feed(m, 1, 6, 30, [](double) { return std::optional<float>(0.19f); });
+        check(m.state() == EyeState::OPEN && !m.alarm(), "EAR 0.19 (looking down) stays OPEN");
+    }
+    {
+        // Blinks are below the debounce, so they are measured before it: count and length.
+        EyeStateMachine m;
+        feed(m, 0, 1, 30, kOpen);
+        for (int i = 0; i < 5; ++i) {
+            const double t0 = 1 + i * 2.0;
+            feed(m, t0, t0 + 0.2, 30, kClosed);
+            feed(m, t0 + 0.2, t0 + 2.0, 30, kOpen);
+        }
+        check(m.blinks() == 5, "5 blinks of 200ms counted");
+        check(std::fabs(m.mean_blink_s() - 0.2) < 0.04, "mean blink ~= 200ms");
+        check(m.state() == EyeState::OPEN, "blinks never reach CLOSED");
+        feed(m, 11, 12.5, 30, kClosed);
+        feed(m, 12.5, 13, 30, kOpen);
+        check(m.microsleeps() == 1 && !m.alarm(), "1.5s closure = microsleep, no alarm");
+        check(m.blinks() == 5, "microsleep is not a blink");
     }
     std::printf("%s\n", failures ? "SOME TESTS FAILED" : "all passed");
     return failures ? 1 : 0;

@@ -25,7 +25,37 @@ void EyeStateMachine::commit(EyeState s, double since) {
     state_ = s;
 }
 
+void EyeStateMachine::track_closure(double t, std::optional<float> ear) {
+    if (!ear) {
+        // A closure interrupted by missing data is not measured.
+        if (raw_closed_ && t - last_valid_t_ > cfg_.grace_s) raw_closed_ = false;
+        return;
+    }
+    const bool closed = raw_closed_ ? *ear < cfg_.ear_open : *ear < cfg_.ear_close;
+    if (closed && !raw_closed_) raw_since_ = t;
+    if (!closed && raw_closed_) {
+        const double d = t - raw_since_;
+        if (d < cfg_.blink_max_s) {
+            ++blinks_;
+            last_blink_s_ = d;
+            blink_log_.emplace_back(t, d);
+        } else if (d >= cfg_.microsleep_min_s && d < cfg_.alarm_s) {
+            ++microsleeps_;
+        }
+    }
+    raw_closed_ = closed;
+    while (!blink_log_.empty() && t - blink_log_.front().first > cfg_.perclos_window_s) blink_log_.pop_front();
+}
+
+double EyeStateMachine::mean_blink_s() const {
+    if (blink_log_.empty()) return 0;
+    double s = 0;
+    for (const auto& b : blink_log_) s += b.second;
+    return s / static_cast<double>(blink_log_.size());
+}
+
 void EyeStateMachine::update(double t, std::optional<float> ear) {
+    track_closure(t, ear);  // before last_valid_t_ moves
     EyeState raw;
     if (ear) {
         last_valid_t_ = t;

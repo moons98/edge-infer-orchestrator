@@ -50,7 +50,7 @@ struct Args {
     std::string layout = "big";
     bool rt = true;
     long max_frames = -1;
-    double alarm_s = 10.0;
+    double alarm_s = 3.0;
 };
 
 void usage() {
@@ -73,7 +73,7 @@ void usage() {
         "                    allowed; needs CAP_SYS_NICE, scripts/board.sh build sets it)\n"
         "  --realtime        pace file input at its native fps and drop frames like a camera\n"
         "  --max-frames N    stop after N frames\n"
-        "  --alarm-s S       eyes-closed seconds before alarm (default 10)\n"
+        "  --alarm-s S       eyes-closed seconds before the drowsiness alarm (default 3)\n"
         "  --verbose         print model tensor info");
 }
 
