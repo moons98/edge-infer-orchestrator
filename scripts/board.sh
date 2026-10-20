@@ -2,7 +2,7 @@
 # Workstation -> Rubik Pi helper. The board mirrors this repo at ~/dms-orchestrator.
 #   scripts/board.sh sync            rsync sources, models, media
 #   scripts/board.sh build           sync + cmake build on the board
-#   scripts/board.sh test            build + run unit tests (eye state, workers/mailbox)
+#   scripts/board.sh test            build + run unit tests (eye state, DMS logic, workers/mailbox)
 #   scripts/board.sh run [dms args]  build + run ./build/dms (Wayland env set for --display)
 #   scripts/board.sh shell CMD...    run a command in ~/dms-orchestrator on the board
 set -e
@@ -28,7 +28,7 @@ cmd=${1:-build}; shift || true
 case $cmd in
   sync) sync ;;
   build) build ;;
-  test) build && remote "./build/test_eye_state && ./build/test_orch" ;;
+  test) build && remote "./build/test_eye_state && ./build/test_dms && ./build/test_orch" ;;
   run) build && remote ./build/dms "$@" ;;
   shell) remote "$@" ;;
   *) echo "unknown command $cmd"; exit 1 ;;

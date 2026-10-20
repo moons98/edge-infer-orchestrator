@@ -47,5 +47,8 @@ target_link_libraries(dms PRIVATE dms_core)
 add_executable(test_eye_state tests/test_eye_state.cpp)
 target_link_libraries(test_eye_state PRIVATE dms_logic)
 
+add_executable(test_dms tests/test_dms.cpp)
+target_link_libraries(test_dms PRIVATE dms_logic)
+
 add_executable(test_orch tests/test_orch.cpp)
 target_link_libraries(test_orch PRIVATE dms_logic)

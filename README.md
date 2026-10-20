@@ -29,7 +29,7 @@ src/
            capture          capture thread, keeps the newest frame
   ui/      overlay          drawing
   main.cpp                  CLI, eye state machine, overlay / display / logs
-tests/     unit tests: eye state machine, workers / mailbox
+tests/     unit tests: eye state machine, DMS judgement logic, workers / mailbox
 scripts/   board.sh         sync / build / run on the board; fetch_models.sh
 tools/     bench_devices.sh per-device latency (on the board), prep_video.py, ear_separation.py
 models/    downloaded models (git-ignored)
