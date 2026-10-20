@@ -10,12 +10,31 @@ namespace dms {
 
 namespace {
 
-const cv::Scalar kGreen(80, 220, 80), kRed(60, 60, 235), kYellow(40, 210, 240), kWhite(240, 240, 240),
-    kGray(150, 150, 150), kCyan(230, 200, 60);
+// BGR
+const cv::Scalar kGreen(80, 220, 80), kRed(60, 60, 235), kOrange(0, 140, 255), kYellow(40, 210, 240),
+    kWhite(240, 240, 240), kGray(140, 140, 140), kDim(90, 90, 90), kCyan(230, 200, 60);
+constexpr int kFont = cv::FONT_HERSHEY_SIMPLEX;
 
 void text(cv::Mat& img, const std::string& s, cv::Point p, const cv::Scalar& c, double scale = 0.55, int thick = 1) {
-    cv::putText(img, s, p, cv::FONT_HERSHEY_SIMPLEX, scale, cv::Scalar(0, 0, 0), thick + 2, cv::LINE_AA);
-    cv::putText(img, s, p, cv::FONT_HERSHEY_SIMPLEX, scale, c, thick, cv::LINE_AA);
+    cv::putText(img, s, p, kFont, scale, c, thick, cv::LINE_AA);
+}
+
+// Text that sits on the video itself (no panel behind it): dark outline for contrast.
+void text_on_video(cv::Mat& img, const std::string& s, cv::Point p, const cv::Scalar& c, double scale = 0.55) {
+    cv::putText(img, s, p, kFont, scale, cv::Scalar(0, 0, 0), 3, cv::LINE_AA);
+    cv::putText(img, s, p, kFont, scale, c, 1, cv::LINE_AA);
+}
+
+// Darken a rectangle so the panel text reads on any background.
+void panel(cv::Mat& img, cv::Rect r) {
+    r &= cv::Rect(0, 0, img.cols, img.rows);
+    if (r.area() > 0) img(r).convertTo(img(r), -1, 0.35, 0);
+}
+
+void bar(cv::Mat& img, cv::Rect r, double frac, const cv::Scalar& c) {
+    frac = std::clamp(frac, 0.0, 1.0);
+    cv::rectangle(img, r, kDim, 1);
+    if (frac > 0) cv::rectangle(img, cv::Rect(r.x, r.y, static_cast<int>(r.width * frac), r.height), c, -1);
 }
 
 void draw_roi(cv::Mat& img, const Roi& r, const cv::Scalar& c) {
@@ -25,150 +44,240 @@ void draw_roi(cv::Mat& img, const Roi& r, const cv::Scalar& c) {
     for (int i = 0; i < 4; ++i) cv::line(img, p[i], p[(i + 1) % 4], c, 1, cv::LINE_AA);
 }
 
-}  // namespace
+// ---- accessory icons (simple shapes, 60 x 34 px) --------------------------------------------
 
-void draw_overlay(cv::Mat& img, const FrameView& v) {
-    char buf[256];
+void icon_glasses(cv::Mat& img, cv::Point o, const cv::Scalar& c, bool dark) {
+    const cv::Point l(o.x + 16, o.y + 18), r(o.x + 44, o.y + 18);
+    for (cv::Point p : {l, r}) cv::circle(img, p, 11, c, dark ? -1 : 2, cv::LINE_AA);
+    cv::line(img, {l.x + 11, l.y - 2}, {r.x - 11, r.y - 2}, c, 2, cv::LINE_AA);  // bridge
+    cv::line(img, {l.x - 11, l.y - 3}, {o.x, o.y + 10}, c, 2, cv::LINE_AA);     // temples
+    cv::line(img, {r.x + 11, r.y - 3}, {o.x + 60, o.y + 10}, c, 2, cv::LINE_AA);
+}
 
-    if (v.det) {
-        // Orange when the detector ran on this frame, gray when it is a held (older) result.
-        const cv::Scalar c = v.det_fresh ? cv::Scalar(0, 140, 255) : kGray;
-        cv::rectangle(img, v.det->box, c, 2, cv::LINE_AA);
-        for (const auto& k : v.det->kps) cv::circle(img, k, 3, c, -1, cv::LINE_AA);
-        std::snprintf(buf, sizeof(buf), "%s %.2f", "face", v.det->score);
-        text(img, buf, {static_cast<int>(v.det->box.x), static_cast<int>(v.det->box.y) - 6}, c, 0.55);
+void icon_mask(cv::Mat& img, cv::Point o, const cv::Scalar& c) {
+    cv::rectangle(img, cv::Rect(o.x + 12, o.y + 6, 36, 24), c, 2, cv::LINE_AA);
+    for (int y : {13, 19, 25}) cv::line(img, {o.x + 16, o.y + y}, {o.x + 44, o.y + y}, c, 1, cv::LINE_AA);
+    cv::line(img, {o.x + 12, o.y + 9}, {o.x + 2, o.y + 4}, c, 2, cv::LINE_AA);  // ear loops
+    cv::line(img, {o.x + 48, o.y + 9}, {o.x + 58, o.y + 4}, c, 2, cv::LINE_AA);
+}
+
+// What the eyes are doing, as the audience should read it.
+struct EyeLabel {
+    const char* text;
+    cv::Scalar color;
+};
+
+EyeLabel eye_label(const DmsMonitor& m) {
+    if (m.eye_note() == DmsMonitor::EyeNote::SUNGLASSES) return {"NOT VISIBLE (sunglasses)", kGray};
+    if (m.eye_note() == DmsMonitor::EyeNote::HEAD_DOWN) return {"LOOKING DOWN", kYellow};
+    switch (m.eyes().state()) {
+        case EyeState::CLOSED: return {"CLOSED", kRed};
+        case EyeState::OPEN:
+            return m.baseline().ready() && m.distraction().zone() == Zone::DOWN ? EyeLabel{"LOOKING DOWN", kYellow}
+                                                                                : EyeLabel{"OPEN", kGreen};
+        case EyeState::UNKNOWN: break;
     }
-    if (v.roi) draw_roi(img, *v.roi, kCyan);
-    if (v.mesh) {
-        for (size_t i = 0; i < std::min<size_t>(468, v.mesh->pts.size()); i += 2) cv::circle(img, v.mesh->pts[i], 1, kGreen, -1);
-        for (size_t i = 468; i < v.mesh->pts.size(); ++i) cv::circle(img, v.mesh->pts[i], 2, kYellow, -1, cv::LINE_AA);  // iris
+    return {"UNKNOWN", kGray};
+}
+
+// ---- panels ---------------------------------------------------------------------------------
+
+void state_panel(cv::Mat& img, const FrameView& v) {
+    const DmsMonitor& m = *v.dms;
+    const cv::Rect box(12, 12, 380, 196);
+    panel(img, box);
+    const int x0 = box.x + 12, x1 = box.x + 130;
+    int y = box.y + 28;
+    char buf[128];
+
+    text(img, "DRIVER", {x0, y}, kGray);
+    if (m.present()) {
+        text(img, "PRESENT", {x1, y}, kGreen, 0.6, 2);
+    } else {
+        text(img, "NOT PRESENT", {x1, y}, kGray, 0.6, 2);
+        bar(img, {x1 + 150, y - 11, 80, 10}, m.presence_progress(v.t), kGray);
+        return;
     }
-    // Head pose axes: X red, Y green, Z blue (OpenCV BGR).
-    auto draw_axes = [&](const HeadPose& hp, int thick) {
-        const cv::Scalar col[3] = {cv::Scalar(0, 0, 255), cv::Scalar(0, 220, 0), cv::Scalar(255, 80, 0)};
-        for (int i = 0; i < 3; ++i) cv::arrowedLine(img, hp.origin, hp.axis_tips[i], col[i], thick, cv::LINE_AA, 0, 0.15);
-    };
-    if (v.pose) draw_axes(*v.pose, 3);
-    if (v.gaze && (!v.dms || v.dms->show_gaze())) {
-        // Thick orange arrow: final gaze (head pose + eyeLook). Length shrinks as gaze points at the camera.
-        const cv::Point2f d = v.gaze->dir2d * 220.f;
-        cv::arrowedLine(img, v.gaze->origin, v.gaze->origin + d, cv::Scalar(0, 165, 255), 4, cv::LINE_AA, 0, 0.2);
+    y += 30;
+    const EyeLabel e = eye_label(m);
+    text(img, "EYES", {x0, y}, kGray);
+    text(img, e.text, {x1, y}, e.color, 0.6, 2);
+    y += 30;
+    text(img, "GAZE", {x0, y}, kGray);
+    if (!m.baseline().ready()) {
+        text(img, "CALIBRATING - look ahead", {x1, y}, kCyan, 0.55);
+        bar(img, {x1, y + 6, 230, 6}, m.baseline().progress(v.t), kCyan);
+    } else if (m.eyes().state() == EyeState::CLOSED) {
+        text(img, "HELD (eyes closed)", {x1, y}, kGray, 0.55);  // distraction timer paused
+    } else {
+        const Zone z = m.distraction().zone();
+        text(img, z == Zone::ROAD ? "ON ROAD" : to_string(z), {x1, y}, z == Zone::ROAD ? kGreen : kYellow, 0.6, 2);
     }
-    // Left panel: DMS state.
-    int y = 28;
-    std::snprintf(buf, sizeof(buf), "t=%.1fs  %.1f fps", v.t, v.fps);
-    text(img, buf, {12, y}, kWhite);
+    y += 32;
+
+    // Time toward each alarm.
+    const auto& eyes = m.eyes();
+    const double drowsy = eyes.closed_duration(), drowsy_max = eyes.config().alarm_s;
+    text(img, "drowsy", {x0, y}, kGray, 0.5);
+    bar(img, {x1, y - 11, 160, 12}, drowsy / drowsy_max, eyes.alarm() ? kRed : kYellow);
+    std::snprintf(buf, sizeof(buf), "%.1f / %.1fs", std::min(drowsy, drowsy_max), drowsy_max);
+    text(img, buf, {x1 + 168, y}, kWhite, 0.45);
     y += 24;
+    const auto& d = m.distraction();
+    const double off = d.off_road_s(), off_max = d.config().alarm_s;
+    text(img, "distraction", {x0, y}, kGray, 0.5);
+    bar(img, {x1, y - 11, 160, 12}, off / off_max, d.alarm() ? kOrange : kYellow);
+    std::snprintf(buf, sizeof(buf), "%.1f / %.1fs", std::min(off, off_max), off_max);
+    text(img, buf, {x1 + 168, y}, kWhite, 0.45);
+    y += 28;
+
+    std::snprintf(buf, sizeof(buf), "PERCLOS %.0f%%   blink %.0f ms   microsleeps %ld", eyes.perclos() * 100,
+                  eyes.mean_blink_s() * 1e3, eyes.microsleeps());
+    text(img, buf, {x0, y}, kWhite, 0.45);
+}
+
+void accessory_icons(cv::Mat& img, const FrameView& v) {
+    const auto& a = v.dms->accessories();
+    const char* names[] = {"GLASSES", "SUNGLASSES", "MASK"};
+    const int w = 84, x_start = img.cols - 12 - 3 * w;
+    panel(img, {x_start, 12, 3 * w, 64});
+    for (int i = 0; i < AccessoryMonitor::N; ++i) {
+        const bool on = v.dms->present() && a.worn(static_cast<AccessoryMonitor::Item>(i));
+        const cv::Scalar c = on ? kGreen : kDim;
+        const cv::Point o(x_start + i * w + (w - 60) / 2, 16);
+        if (i == AccessoryMonitor::MASK) icon_mask(img, o, c);
+        else icon_glasses(img, o, c, i == AccessoryMonitor::SUNGLASSES);
+        int base = 0;
+        const cv::Size sz = cv::getTextSize(names[i], kFont, 0.38, 1, &base);
+        text(img, names[i], {x_start + i * w + (w - sz.width) / 2, 68}, on ? kGreen : kGray, 0.38);
+    }
+}
+
+void alert_banner(cv::Mat& img, const FrameView& v) {
+    const Alert a = v.dms->alerts().shown();
+    if (a == Alert::NONE) return;
+    const bool drowsy = a == Alert::DROWSY;
+    const cv::Scalar c = drowsy ? kRed : kOrange;
+    const std::string msg = drowsy ? "DROWSINESS" : "DISTRACTION";
+    const std::string sub = drowsy ? "eyes closed - take a break" : "eyes on the road";
+    cv::rectangle(img, cv::Rect(0, 0, img.cols, img.rows), c, 14);
+    int base = 0;
+    const cv::Size sz = cv::getTextSize(msg, cv::FONT_HERSHEY_DUPLEX, 1.5, 3, &base);
+    const cv::Rect band((img.cols - sz.width) / 2 - 30, 20, sz.width + 60, 92);
+    cv::rectangle(img, band, c, -1);
+    cv::putText(img, msg, {band.x + 30, band.y + 52}, cv::FONT_HERSHEY_DUPLEX, 1.5, kWhite, 3, cv::LINE_AA);
+    const cv::Size ss = cv::getTextSize(sub, kFont, 0.6, 1, &base);
+    text(img, sub, {band.x + (band.width - ss.width) / 2, band.y + 80}, kWhite, 0.6);
+}
+
+void perf_panel(cv::Mat& img, const FrameView& v) {
+    const int rows = static_cast<int>(v.stats->size());
+    const cv::Rect box(12, img.rows - 12 - 22 * (rows + 2) - 10, 520, 22 * (rows + 2) + 10);
+    panel(img, box);
+    char buf[160];
+    int y = box.y + 22;
+    text(img, "model         device   Hz real/target   p50    p99 ms  skip", {box.x + 10, y}, kGray, 0.45);
+    for (const auto& s : *v.stats) {
+        y += 22;
+        if (!s.runs) {
+            std::snprintf(buf, sizeof(buf), "%-13s %-8s off", s.name.c_str(), s.device.c_str());
+            text(img, buf, {box.x + 10, y}, kDim, 0.45);
+            continue;
+        }
+        std::snprintf(buf, sizeof(buf), "%-13s %-8s %4.0f / %-4.0f  %6.1f %6.1f %5ld", s.name.c_str(), s.device.c_str(),
+                      s.measured_hz(v.t), s.target_hz, s.percentile_ms(50), s.percentile_ms(99), s.skipped);
+        text(img, buf, {box.x + 10, y}, kWhite, 0.45);
+    }
+    y += 26;
+    std::snprintf(buf, sizeof(buf), "display %.1f fps  frame->landmarks %.1f ms  drop cap %ld pipe %ld", v.display_fps,
+                  v.e2e_ms, v.drop_capture, v.drop_pipeline);
+    text(img, buf, {box.x + 10, y}, kCyan, 0.45);
+}
+
+void debug_numbers(cv::Mat& img, const FrameView& v) {
+    char buf[200];
+    int y = 110;
+    const int x = img.cols - 420;
+    auto line = [&](const std::string& s, const cv::Scalar& c) {
+        text_on_video(img, s, {x, y}, c, 0.45);
+        y += 20;
+    };
     if (v.ear) {
         std::snprintf(buf, sizeof(buf), "EAR L %.3f  R %.3f", (*v.ear)[0], (*v.ear)[1]);
-        text(img, buf, {12, y}, kWhite);
-        y += 24;
-    }
-    auto bar = [&](double frac, const cv::Scalar& c) {
-        frac = std::clamp(frac, 0.0, 1.0);
-        cv::rectangle(img, cv::Rect(12, y, 240, 10), kGray, 1);
-        cv::rectangle(img, cv::Rect(12, y, static_cast<int>(240 * frac), 10), c, -1);
-        y += 26;
-    };
-    if (v.dms) {
-        const DmsMonitor& m = *v.dms;
-        if (!m.present()) {
-            std::snprintf(buf, sizeof(buf), "NO DRIVER");
-            text(img, buf, {12, y}, kGray, 0.6, 2);
-            y += 14;
-            bar(m.presence_progress(v.t), kGray);
-        } else {
-            text(img, "DRIVER PRESENT", {12, y}, kGreen, 0.6, 2);
-            y += 24;
-            const auto& e = m.eyes();
-            const auto s = e.state();
-            const cv::Scalar c = s == EyeState::CLOSED ? kYellow : s == EyeState::OPEN ? kGreen : kGray;
-            if (m.eye_note() != DmsMonitor::EyeNote::NONE)
-                std::snprintf(buf, sizeof(buf), "eyes not judged (%s)", to_string(m.eye_note()));
-            else
-                std::snprintf(buf, sizeof(buf), "eyes %s  closed %.1fs  PERCLOS %.0f%%", to_string(s), e.closed_duration(),
-                              e.perclos() * 100);
-            text(img, buf, {12, y}, c);
-            y += 14;
-            bar(e.closed_duration() / e.config().alarm_s, e.alarm() ? kRed : kYellow);
-            std::snprintf(buf, sizeof(buf), "blinks %ld (mean %.0f ms)  microsleeps %ld", e.blinks(), e.mean_blink_s() * 1e3,
-                          e.microsleeps());
-            text(img, buf, {12, y}, kWhite, 0.5);
-            y += 24;
-            if (!m.baseline().ready()) {
-                text(img, "calibrating: look at the road", {12, y}, kCyan);
-                y += 14;
-                bar(m.baseline().progress(v.t), kCyan);
-            } else {
-                const auto& d = m.distraction();
-                const Zone z = d.zone();
-                std::snprintf(buf, sizeof(buf), "gaze %s  off-road %.1fs", to_string(z), d.off_road_s());
-                text(img, buf, {12, y}, z == Zone::ROAD ? kGreen : kYellow);
-                y += 14;
-                bar(d.off_road_s() / d.config().alarm_s, d.alarm() ? kRed : kYellow);
-            }
-            // Accessory badges: gray = not detected, green = worn (held >= 1 s).
-            const char* names[] = {"GLASSES", "SUNGLASSES", "MASK"};
-            int x = 12;
-            for (int i = 0; i < AccessoryMonitor::N; ++i) {
-                const bool on = m.accessories().worn(static_cast<AccessoryMonitor::Item>(i));
-                int base = 0;
-                const cv::Size sz = cv::getTextSize(names[i], cv::FONT_HERSHEY_SIMPLEX, 0.5, 1, &base);
-                const cv::Rect r(x, y - 2, sz.width + 12, sz.height + 10);
-                cv::rectangle(img, r, on ? kGreen : kGray, on ? -1 : 1);
-                cv::putText(img, names[i], {x + 6, y + sz.height + 2}, cv::FONT_HERSHEY_SIMPLEX, 0.5,
-                            on ? cv::Scalar(0, 0, 0) : kGray, 1, cv::LINE_AA);
-                x += r.width + 8;
-            }
-            y += 34;
-        }
-    }
-    if (v.blend) {
-        // Image-left eye is the subject's right: show in image order to match "EAR L R".
-        std::snprintf(buf, sizeof(buf), "blink L %.2f R %.2f  jaw %.2f", v.blend->v[Blendshapes::kEyeBlinkRight],
-                      v.blend->v[Blendshapes::kEyeBlinkLeft], v.blend->v[Blendshapes::kJawOpen]);
-        text(img, buf, {12, y}, kWhite, 0.5);
-        y += 22;
+        line(buf, kWhite);
     }
     if (v.pose) {
         std::snprintf(buf, sizeof(buf), "head  yaw %+5.1f pitch %+5.1f roll %+5.1f", v.pose->yaw, v.pose->pitch, v.pose->roll);
-        text(img, buf, {12, y}, cv::Scalar(255, 255, 255), 0.55);
-        y += 22;
+        line(buf, kWhite);
     }
     if (v.gaze) {
         static const char* eye_names[] = {"both eyes", "img-left eye", "img-right eye", "head only"};
-        std::snprintf(buf, sizeof(buf), "GAZE yaw %+5.1f pitch %+5.1f  (eye %+4.0f/%+4.0f, %s)", v.gaze->yaw, v.gaze->pitch,
-                      v.gaze->eye_yaw, v.gaze->eye_pitch, eye_names[v.gaze->eye_used + 1]);
-        text(img, buf, {12, y}, cv::Scalar(0, 165, 255), 0.6, 2);
-        y += 24;
+        std::snprintf(buf, sizeof(buf), "gaze  yaw %+5.1f pitch %+5.1f (%s)", v.gaze->yaw, v.gaze->pitch,
+                      eye_names[v.gaze->eye_used + 1]);
+        line(buf, kOrange);
+    }
+    if (v.dms && v.dms->gaze_rel()) {
+        std::snprintf(buf, sizeof(buf), "gaze vs baseline  %+5.1f %+5.1f", v.dms->gaze_rel()->yaw, v.dms->gaze_rel()->pitch);
+        line(buf, kOrange);
+    }
+    if (v.blend) {
+        std::snprintf(buf, sizeof(buf), "blink L %.2f R %.2f  jaw %.2f", v.blend->v[Blendshapes::kEyeBlinkRight],
+                      v.blend->v[Blendshapes::kEyeBlinkLeft], v.blend->v[Blendshapes::kJawOpen]);
+        line(buf, kWhite);
     }
     if (v.attrib) {
-        std::snprintf(buf, sizeof(buf), "glasses %.2f  sunglasses %.2f  mask %.2f", v.attrib->glasses, v.attrib->sunglasses,
+        std::snprintf(buf, sizeof(buf), "attrib glasses %.2f sun %.2f mask %.2f", v.attrib->glasses, v.attrib->sunglasses,
                       v.attrib->mask);
-        text(img, buf, {12, y}, kWhite, 0.5);
+        line(buf, kWhite);
     }
+    std::snprintf(buf, sizeof(buf), "t=%.2fs", v.t);
+    line(buf, kGray);
+}
 
-    // Bottom panel: per-model device / rate / latency.
-    if (v.stats) {
-        int yy = img.rows - 12 - 22 * static_cast<int>(v.stats->size());
-        text(img, "model           dev      target  real   ms  skip", {12, yy}, kGray, 0.5);
-        for (const auto& s : *v.stats) {
-            yy += 22;
-            std::snprintf(buf, sizeof(buf), "%-14s %-8s %4.0fHz %4.0fHz %6.1f %5ld", s.name.c_str(), s.device.c_str(),
-                          s.target_hz, s.measured_hz(v.t), s.ema_ms, s.skipped);
-            text(img, buf, {12, yy}, kWhite, 0.5);
+}  // namespace
+
+void draw_overlay(cv::Mat& img, const FrameView& v) {
+    char buf[64];
+    // Face box: orange when the detector ran on this frame, gray when it is a held result.
+    if (v.det) {
+        const cv::Scalar c = v.det_fresh ? kOrange : kGray;
+        cv::rectangle(img, v.det->box, c, v.debug ? 2 : 1, cv::LINE_AA);
+        if (v.debug) {
+            for (const auto& k : v.det->kps) cv::circle(img, k, 3, c, -1, cv::LINE_AA);
+            std::snprintf(buf, sizeof(buf), "face %.2f", v.det->score);
+            text_on_video(img, buf, {static_cast<int>(v.det->box.x), static_cast<int>(v.det->box.y) - 6}, c);
         }
     }
-
-    if (v.dms && v.dms->alerts().shown() != Alert::NONE) {
-        const bool drowsy = v.dms->alerts().shown() == Alert::DROWSY;
-        const cv::Scalar c = drowsy ? kRed : cv::Scalar(0, 140, 255);
-        cv::rectangle(img, cv::Rect(0, 0, img.cols, img.rows), c, 16);
-        const std::string msg = drowsy ? "DROWSINESS ALARM" : "EYES ON THE ROAD";
-        int base = 0;
-        const cv::Size sz = cv::getTextSize(msg, cv::FONT_HERSHEY_DUPLEX, 1.6, 3, &base);
-        cv::putText(img, msg, {(img.cols - sz.width) / 2, 70}, cv::FONT_HERSHEY_DUPLEX, 1.6, c, 3, cv::LINE_AA);
+    if (v.debug) {
+        if (v.roi) draw_roi(img, *v.roi, kCyan);
+        if (v.mesh) {
+            // Single pixels: 234 anti-aliased circles cost ~2 ms per frame on the A78.
+            const cv::Rect bounds(0, 0, img.cols, img.rows);
+            for (size_t i = 0; i < std::min<size_t>(468, v.mesh->pts.size()); i += 2) {
+                const cv::Point p(v.mesh->pts[i]);
+                if (bounds.contains(p)) img.at<cv::Vec3b>(p) = cv::Vec3b(80, 220, 80);
+            }
+            for (size_t i = 468; i < v.mesh->pts.size(); ++i) cv::circle(img, v.mesh->pts[i], 2, kYellow, -1);  // iris
+        }
+        if (v.pose) {  // X red, Y green, Z blue
+            const cv::Scalar col[3] = {cv::Scalar(0, 0, 255), cv::Scalar(0, 220, 0), cv::Scalar(255, 80, 0)};
+            for (int i = 0; i < 3; ++i)
+                cv::arrowedLine(img, v.pose->origin, v.pose->axis_tips[i], col[i], 2, cv::LINE_AA, 0, 0.15);
+        }
     }
+    // Gaze arrow (hidden while the eyes are closed). Shorter as the gaze points at the camera.
+    if (v.gaze && (!v.dms || v.dms->show_gaze())) {
+        const cv::Point2f d = v.gaze->dir2d * 200.f;
+        cv::arrowedLine(img, v.gaze->origin, v.gaze->origin + d, kOrange, 4, cv::LINE_AA, 0, 0.2);
+    }
+
+    if (v.dms) {
+        state_panel(img, v);
+        accessory_icons(img, v);
+    }
+    if (v.perf && v.stats) perf_panel(img, v);
+    if (v.debug) debug_numbers(img, v);
+    if (v.dms) alert_banner(img, v);
 }
 
 }  // namespace dms

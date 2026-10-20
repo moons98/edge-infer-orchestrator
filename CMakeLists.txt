@@ -39,6 +39,7 @@ add_library(dms_core STATIC
   src/models/head_pose.cpp
   src/io/frame_source.cpp
   src/io/capture.cpp
+  src/io/recorder.cpp
   src/orch/pipeline.cpp
   src/ui/overlay.cpp)
 target_include_directories(dms_core PUBLIC src ${OpenCV_INCLUDE_DIRS})

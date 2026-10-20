@@ -16,7 +16,6 @@ namespace dms {
 // Everything the overlay needs for one frame; optional fields are drawn only when present.
 struct FrameView {
     double t = 0;
-    double fps = 0;
     std::optional<FaceDet> det;
     bool det_fresh = false;  // detector ran on this frame
     std::optional<Roi> roi;
@@ -28,6 +27,15 @@ struct FrameView {
     std::optional<FusedGaze> gaze;
     const DmsMonitor* dms = nullptr;
     const std::vector<ModelStat>* stats = nullptr;
+
+    // Performance footer.
+    double display_fps = 0, e2e_ms = 0;
+    long drop_capture = 0, drop_pipeline = 0;
+
+    // What to draw. Demo: state panel, accessory icons, alert banner, face box, gaze arrow.
+    // Debug adds the mesh, ROI, head-pose axes and raw numbers.
+    bool debug = false;
+    bool perf = true;
 };
 
 void draw_overlay(cv::Mat& bgr, const FrameView& v);

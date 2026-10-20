@@ -7,7 +7,7 @@ import json
 import sys
 from collections import defaultdict
 
-JOBS = ["frame->landmarks", "landmark", "blazeface", "blendshape", "face_attrib", "overlay+output"]
+JOBS = ["frame->landmarks", "landmark", "blazeface", "blendshape", "face_attrib", "overlay", "record", "display"]
 
 
 def pct(v, q):

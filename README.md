@@ -27,6 +27,7 @@ src/
            trace            per-job timeline (Chrome trace JSON)
   io/      frame_source     MIPI camera, USB webcam, video file, image
            capture          capture thread, keeps the newest frame
+           recorder         overlay video encoding on its own thread
   ui/      overlay          drawing
   main.cpp                  CLI, eye state machine, overlay / display / logs
 tests/     unit tests: eye state machine, DMS judgement logic, workers / mailbox
@@ -68,6 +69,10 @@ to feed a file like a 30 fps camera instead (frames are skipped when a worker is
 All threads are pinned to the big cores (4-7) by default (`--layout none` turns that off), and the
 capture thread and workers run SCHED_FIFO when the binary has CAP_SYS_NICE (`scripts/board.sh build`
 sets it with `sudo setcap`; `--no-rt` turns it off).
+
+With `--display`: `d` toggles the debug overlay (mesh, ROI, head axes, raw numbers), `p` the
+performance panel, `c` recalibrates the road baseline, `q` / Esc quits. `--out` records the same
+overlay on its own thread.
 
 `./build/dms --help` lists every option: model paths and devices (`--det-dev gpu`, `--attr-dev htp`, ...),
 per-model rates (`--det-hz`, `--bs-hz`, `--attr-hz`), `--realtime` to play files at their own frame rate,

@@ -25,6 +25,7 @@
 #include "dms/dms_monitor.h"
 #include "io/capture.h"
 #include "io/frame_source.h"
+#include "io/recorder.h"
 #include "orch/affinity.h"
 #include "orch/pipeline.h"
 #include "orch/trace.h"
@@ -44,7 +45,7 @@ struct Args {
     std::string det_dev = "gpu", lm_dev = "gpu", bs_dev = "cpu", attr_dev = "htp";
     double det_hz = 5, bs_hz = 30, attr_hz = 2;  // accessories rarely change
     int width = 1280, height = 720, fps = 0;  // 0 = source default (camera picks, files use their own)
-    bool display = false, realtime = false, verbose = false;
+    bool display = false, realtime = false, verbose = false, debug = false, perf = true;
     std::string out, csv, trace;
     std::string cache = "cache";  // compiled delegate caches (git-ignored)
     std::string layout = "big";
@@ -64,7 +65,10 @@ void usage() {
         "                    (defaults: det gpu, lm gpu, bs cpu, attr htp)\n"
         "  --det-hz F        face detector rate (default 5), --bs-hz (30), --attr-hz (2); 0 disables bs/attr\n"
         "  --size WxH        camera size (default 1280x720), --fps N (default: camera picks, 14 on IMX708)\n"
-        "  --display         show window (Wayland)\n"
+        "  --display         show window (Wayland). Keys: d debug overlay, p performance panel,\n"
+        "                    c recalibrate the road baseline, q / Esc quit\n"
+        "  --debug           start with the debug overlay (mesh, ROI, head axes, raw numbers)\n"
+        "  --no-perf         start without the performance panel\n"
         "  --out FILE.avi    write overlay video\n"
         "  --csv FILE.csv    per-frame log (EAR, eye state, head pose, gaze, attrib)\n"
         "  --trace FILE.json per-job timeline of every worker (open in ui.perfetto.dev)\n"
@@ -105,6 +109,8 @@ Args parse(int argc, char** argv) {
             if (std::sscanf(s.c_str(), "%dx%d", &a.width, &a.height) != 2) throw std::invalid_argument("bad --size " + s);
         } else if (k == "--fps") a.fps = std::stoi(need(i));
         else if (k == "--display") a.display = true;
+        else if (k == "--debug") a.debug = true;
+        else if (k == "--no-perf") a.perf = false;
         else if (k == "--out") a.out = need(i);
         else if (k == "--csv") a.csv = need(i);
         else if (k == "--trace") a.trace = need(i);
@@ -206,7 +212,8 @@ int main(int argc, char** argv) try {
     dcfg.distraction.alarm_s = a.distract_s;
     DmsMonitor dms(dcfg);
 
-    cv::VideoWriter writer;
+    std::unique_ptr<Recorder> recorder;
+    if (!a.out.empty()) recorder = std::make_unique<Recorder>(a.out, src->fps(), lockstep);
     FILE* csv = nullptr;
     if (!a.csv.empty()) {
         csv = std::fopen(a.csv.c_str(), "w");
@@ -219,6 +226,7 @@ int main(int argc, char** argv) try {
                           "blinks,microsleeps,eye_note,head_yaw_raw,head_pitch_raw,gaze_yaw_raw,gaze_pitch_raw\n");
     }
     if (a.display) cv::namedWindow("dms", cv::WINDOW_AUTOSIZE);
+    bool show_debug = a.debug, show_perf = a.perf;
 
     Frame frame;
     double fps = 0, last_log = -1, lat_ema = 0;
@@ -345,10 +353,14 @@ int main(int argc, char** argv) try {
         const auto stats = pipe.stats();
 
         if (a.display || !a.out.empty()) {
-            TraceScope ts(&trace, "main", "overlay+output", r.frame.seq);
             FrameView v;
             v.t = t;
-            v.fps = fps;
+            v.display_fps = fps;
+            v.e2e_ms = lat_ema;
+            v.drop_capture = cap.dropped();
+            v.drop_pipeline = pipe.dropped();
+            v.debug = show_debug;
+            v.perf = show_perf;
             v.det = r.det;
             v.det_fresh = r.det_ran;
             v.roi = r.roi;
@@ -360,15 +372,22 @@ int main(int argc, char** argv) try {
             v.gaze = face.gaze;
             v.dms = &dms;
             v.stats = &stats;
-            draw_overlay(bgr, v);
-            if (!a.out.empty()) {
-                if (!writer.isOpened())
-                    writer.open(a.out, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'), src->fps(), bgr.size());
-                writer.write(bgr);
+            {
+                TraceScope ts(&trace, "main", "overlay", r.frame.seq);
+                draw_overlay(bgr, v);
+            }
+            if (recorder) {
+                TraceScope ts(&trace, "main", "record", r.frame.seq);  // copy only; encoding is on its own thread
+                recorder->push(bgr);
             }
             if (a.display) {
+                TraceScope ts(&trace, "main", "display", r.frame.seq);
                 cv::imshow("dms", bgr);
-                if ((cv::waitKey(1) & 0xff) == 27) break;
+                const int key = cv::waitKey(1) & 0xff;
+                if (key == 27 || key == 'q') break;
+                if (key == 'd') show_debug = !show_debug;
+                if (key == 'p') show_perf = !show_perf;
+                if (key == 'c') dms.recalibrate();
             }
         }
 
@@ -391,6 +410,11 @@ int main(int argc, char** argv) try {
 
     cap.stop();
     if (feeder.joinable()) feeder.join();
+    if (recorder) {
+        const long skipped = recorder->skipped();
+        recorder.reset();  // flush
+        std::printf("recorded %s (%ld frames skipped while encoding)\n", a.out.c_str(), skipped);
+    }
     if (csv) std::fclose(csv);
     const double wall = now_s() - wall0;
     std::printf("done: %ld frames shown in %.1fs (%.1f fps), captured %ld (%.1f fps), dropped capture %ld pipeline %ld\n",
