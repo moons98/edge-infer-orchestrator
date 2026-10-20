@@ -3,6 +3,7 @@
 #include <condition_variable>
 #include <deque>
 #include <functional>
+#include <future>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -25,6 +26,8 @@ public:
     void post(std::function<void()> job);
     // Post only if nothing is queued or running. Returns false (job not taken) when busy.
     bool try_post(std::function<void()> job);
+    // Run `job` on this worker; the future carries its completion or exception.
+    std::future<void> run_async(std::function<void()> job);
     // Run `job` on this worker and wait for it; runs inline when called from this worker.
     void run_sync(const std::function<void()>& job);
     // Wait until the queue is empty and nothing is running.

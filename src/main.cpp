@@ -46,6 +46,7 @@ struct Args {
     int width = 1280, height = 720, fps = 0;  // 0 = source default (camera picks, files use their own)
     bool display = false, realtime = false, verbose = false;
     std::string out, csv, trace;
+    std::string cache = "cache";  // compiled delegate caches (git-ignored)
     std::string cpus = "4-7";  // QCS6490: 0-3 Cortex-A55, 4-6 A78, 7 A78 prime
     long max_frames = -1;
     double alarm_s = 10.0;
@@ -65,6 +66,7 @@ void usage() {
         "  --out FILE.avi    write overlay video\n"
         "  --csv FILE.csv    per-frame log (EAR, eye state, head pose, gaze, attrib)\n"
         "  --trace FILE.json per-job timeline of every worker (open in ui.perfetto.dev)\n"
+        "  --cache DIR       delegate cache dir (default cache; \"\" = compile every start)\n"
         "  --cpus LIST       pin all threads to these cores (default 4-7, the big cores; \"\" = no pinning)\n"
         "  --realtime        pace file input at its native fps and drop frames like a camera\n"
         "  --max-frames N    stop after N frames\n"
@@ -102,6 +104,7 @@ Args parse(int argc, char** argv) {
         else if (k == "--csv") a.csv = need(i);
         else if (k == "--trace") a.trace = need(i);
         else if (k == "--cpus") a.cpus = need(i);
+        else if (k == "--cache") a.cache = need(i);
         else if (k == "--realtime") a.realtime = true;
         else if (k == "--max-frames") a.max_frames = std::stol(need(i));
         else if (k == "--alarm-s") a.alarm_s = std::stod(need(i));
@@ -171,6 +174,7 @@ int main(int argc, char** argv) try {
 
     std::printf("loading models...\n");
     const double t_load = now_s();
+    TfliteModel::set_cache_dir(a.cache);
     Trace trace(!a.trace.empty());
     Pipeline pipe(pc, &trace);
     std::printf("models loaded in %.1fs\n%s", now_s() - t_load, pipe.describe().c_str());

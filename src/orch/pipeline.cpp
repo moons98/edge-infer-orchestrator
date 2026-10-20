@@ -1,6 +1,9 @@
 #include "orch/pipeline.h"
 
 #include <chrono>
+#include <cstdio>
+#include <exception>
+#include <future>
 #include <sstream>
 
 namespace dms {
@@ -11,6 +14,7 @@ constexpr float kLmScoreMin = 0.5f;  // landmark presence below this = tracking 
 constexpr double kMeshStaleS = 0.3;  // keep showing the last mesh this long after losing the face
 // Landmark ROIs are 1.5x the face; face_attrib wants 1.1x around the same center and angle.
 constexpr float kAttrRoiScale = 1.1f / 1.5f;
+constexpr int kWarmupRuns = 3;
 
 const char* worker_key(Device d) {
     switch (d) {
@@ -30,17 +34,53 @@ Pipeline::Pipeline(const PipelineConfig& cfg, Trace* trace) : cfg_(cfg), trace_(
     lm_w_ = &worker_for(cfg.lm_dev);
     cpu_w_ = &worker_for(Device::CPU);
 
-    // Create each model on the thread that will invoke it.
-    det_w_->run_sync([&] { det_ = std::make_unique<BlazeFaceDetector>(cfg.det_model, cfg.det_dev); });
-    lm_w_->run_sync([&] { lm_ = std::make_unique<FaceLandmarker>(cfg.lm_model, cfg.lm_dev); });
+    // Create (and warm up) each model on the thread that will invoke it. Workers load in parallel;
+    // models sharing a worker load one after another.
+    load_info_.resize(NSLOTS);
+    std::vector<std::future<void>> loads;
+    auto load = [&](Worker& w, Slot slot, auto create) {
+        loads.push_back(w.run_async([this, slot, create] {
+            const double t0 = Trace::now();
+            TfliteModel& m = create();
+            const double warm = m.warmup(kWarmupRuns);
+            char buf[160];
+            std::snprintf(buf, sizeof(buf), "init %6.0f ms, warmup %5.1f ms/run (total %6.0f ms)", m.init_ms(), warm,
+                          (Trace::now() - t0) * 1e3);
+            load_info_[slot] = buf;
+        }));
+    };
+    load(*det_w_, DET, [&]() -> TfliteModel& {
+        det_ = std::make_unique<BlazeFaceDetector>(cfg_.det_model, cfg_.det_dev);
+        return det_->model();
+    });
+    load(*lm_w_, LM, [&]() -> TfliteModel& {
+        lm_ = std::make_unique<FaceLandmarker>(cfg_.lm_model, cfg_.lm_dev);
+        return lm_->model();
+    });
     if (!cfg.bs_model.empty() && cfg.bs_hz > 0) {
         bs_w_ = &worker_for(cfg.bs_dev);
-        bs_w_->run_sync([&] { bs_ = std::make_unique<FaceBlendshapes>(cfg.bs_model, cfg.bs_dev); });
+        load(*bs_w_, BS, [&]() -> TfliteModel& {
+            bs_ = std::make_unique<FaceBlendshapes>(cfg_.bs_model, cfg_.bs_dev);
+            return bs_->model();
+        });
     }
     if (!cfg.attr_model.empty() && cfg.attr_hz > 0) {
         attr_w_ = &worker_for(cfg.attr_dev);
-        attr_w_->run_sync([&] { attr_ = std::make_unique<FaceAttribNet>(cfg.attr_model, cfg.attr_dev); });
+        load(*attr_w_, ATTR, [&]() -> TfliteModel& {
+            attr_ = std::make_unique<FaceAttribNet>(cfg_.attr_model, cfg_.attr_dev);
+            return attr_->model();
+        });
     }
+    // Wait for all before reporting the first failure (the jobs reference this object).
+    std::exception_ptr err;
+    for (auto& f : loads) {
+        try {
+            f.get();
+        } catch (...) {
+            if (!err) err = std::current_exception();
+        }
+    }
+    if (err) std::rethrow_exception(err);
 
     stats_.resize(NSLOTS);
     stats_[DET] = {"blazeface", to_string(cfg.det_dev), cfg.det_hz};
@@ -89,13 +129,13 @@ long Pipeline::dropped() const {
 
 std::string Pipeline::describe() const {
     std::ostringstream o;
-    auto line = [&](const char* model, Device d, const Worker* w) {
-        if (w) o << "  " << model << " -> " << w->name() << " worker (" << to_string(d) << ")\n";
+    auto line = [&](const char* model, Device d, const Worker* w, Slot s) {
+        if (w) o << "  " << model << " -> " << w->name() << " worker (" << to_string(d) << ")  " << load_info_[s] << "\n";
     };
-    line("blazeface  ", cfg_.det_dev, det_w_);
-    line("landmark   ", cfg_.lm_dev, lm_w_);
-    line("blendshape ", cfg_.bs_dev, bs_w_);
-    line("face_attrib", cfg_.attr_dev, attr_w_);
+    line("blazeface  ", cfg_.det_dev, det_w_, DET);
+    line("landmark   ", cfg_.lm_dev, lm_w_, LM);
+    line("blendshape ", cfg_.bs_dev, bs_w_, BS);
+    line("face_attrib", cfg_.attr_dev, attr_w_, ATTR);
     o << "  pnp+gaze    -> CPU worker\n";
     o << "  mode: " << (cfg_.lockstep ? "lockstep (every frame, deterministic)" : "live (skip when busy)") << "\n";
     return o.str();

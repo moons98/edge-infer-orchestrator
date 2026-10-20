@@ -35,21 +35,26 @@ bool Worker::try_post(std::function<void()> job) {
     return true;
 }
 
+std::future<void> Worker::run_async(std::function<void()> job) {
+    auto done = std::make_shared<std::promise<void>>();
+    std::future<void> fut = done->get_future();
+    post([done, job = std::move(job)] {
+        try {
+            job();
+            done->set_value();
+        } catch (...) {
+            done->set_exception(std::current_exception());
+        }
+    });
+    return fut;
+}
+
 void Worker::run_sync(const std::function<void()>& job) {
     if (on_this_thread()) {
         job();
         return;
     }
-    std::promise<void> done;
-    post([&] {
-        try {
-            job();
-            done.set_value();
-        } catch (...) {
-            done.set_exception(std::current_exception());
-        }
-    });
-    done.get_future().get();  // rethrows the job's exception here
+    run_async(job).get();  // rethrows the job's exception here
 }
 
 void Worker::wait_idle() {

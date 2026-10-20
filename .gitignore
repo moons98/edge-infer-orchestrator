@@ -1,6 +1,9 @@
 # Models from scripts/fetch_models.sh
 models/
 
+# Compiled delegate caches (QNN context binaries, GPU kernels), made on the board
+cache/
+
 # Bring-up workspace: downloaded models, test videos, logs, one-off experiment scripts
 bringup/
 

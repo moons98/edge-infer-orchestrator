@@ -56,6 +56,7 @@ public:
     // Landmarks for the face inside `roi`.
     FaceMesh run(const cv::Mat& rgb, const Roi& roi);
     double last_ms() const { return last_ms_; }
+    TfliteModel& model() { return *model_; }
 
     static Roi roi_from_detection(const FaceDet& det);
     static Roi roi_from_mesh(const FaceMesh& mesh);
@@ -78,6 +79,7 @@ public:
     FaceBlendshapes(const std::string& path, Device dev);
     Blendshapes run(const FaceMesh& mesh);
     double last_ms() const { return last_ms_; }
+    TfliteModel& model() { return *model_; }
 
 private:
     std::unique_ptr<TfliteModel> model_;
@@ -95,6 +97,7 @@ public:
     FaceAttribNet(const std::string& path, Device dev);
     FaceAttrib run(const cv::Mat& rgb, const Roi& face_roi);
     double last_ms() const { return last_ms_; }
+    TfliteModel& model() { return *model_; }
 
 private:
     std::unique_ptr<TfliteModel> model_;

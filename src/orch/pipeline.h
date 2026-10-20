@@ -122,6 +122,8 @@ private:
     std::condition_variable pub_cv_;
     void notify_published();
 
+    std::vector<std::string> load_info_;  // per slot, for describe()
+
     mutable std::mutex stats_mu_;
     std::vector<ModelStat> stats_;
     long dropped_ = 0;

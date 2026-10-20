@@ -39,8 +39,17 @@ public:
     TfliteModel(const TfliteModel&) = delete;
     TfliteModel& operator=(const TfliteModel&) = delete;
 
+    // Directory for compiled delegate caches (QNN context binary, GPU kernels); "" = no cache.
+    // Process-wide, set before creating models. The first run fills it, later runs load from it.
+    static void set_cache_dir(const std::string& dir);
+
     Device device() const { return device_; }
     const std::string& path() const { return path_; }
+    double init_ms() const { return init_ms_; }  // load + delegate prepare (compile or cache load)
+
+    // A few dummy invokes so the first real frame does not pay for lazy allocation / clock ramp-up.
+    // Returns the time of the last one, ms.
+    double warmup(int n = 3);
 
     const std::vector<TensorInfo>& inputs() const { return in_info_; }
     const std::vector<TensorInfo>& outputs() const { return out_info_; }
@@ -68,6 +77,8 @@ private:
     TfLiteDelegate* delegate_ = nullptr;
     TfLiteInterpreter* interp_ = nullptr;
     std::vector<TensorInfo> in_info_, out_info_;
+    std::string cache_dir_, token_;  // must outlive the delegate (options keep the pointers)
+    double init_ms_ = 0;
 };
 
 }  // namespace dms

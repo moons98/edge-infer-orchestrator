@@ -11,7 +11,7 @@ REMOTE=dms-orchestrator
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 sync() {
-  rsync -a --delete --exclude build --exclude .git --exclude 'bringup/logs' "$ROOT/" "$BOARD:$REMOTE/"
+  rsync -a --delete --exclude build --exclude cache --exclude .git --exclude 'bringup/logs' "$ROOT/" "$BOARD:$REMOTE/"
 }
 build() {
   sync

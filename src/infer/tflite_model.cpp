@@ -6,6 +6,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <sstream>
 #include <stdexcept>
 
@@ -35,6 +36,18 @@ Device device_from_string(const std::string& s) {
 }
 
 namespace {
+
+std::string g_cache_dir;
+
+// Stable per file + device: a changed model file gets a new token, so a stale cache is never used.
+std::string cache_token(const std::string& path, Device d) {
+    namespace fs = std::filesystem;
+    std::string tok = fs::path(path).stem().string() + "_" + to_string(d) + "_" + std::to_string(fs::file_size(path)) + "_" +
+                      std::to_string(fs::last_write_time(path).time_since_epoch().count());
+    for (char& c : tok)
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_') c = '_';
+    return tok;
+}
 
 void error_reporter(void* user, const char* fmt, va_list args) {
     std::fprintf(stderr, "[tflite %s] ", static_cast<const char*>(user));
@@ -67,8 +80,14 @@ const char* type_name(int type) {
 
 }  // namespace
 
+void TfliteModel::set_cache_dir(const std::string& dir) {
+    g_cache_dir = dir;
+    if (!dir.empty()) std::filesystem::create_directories(dir);
+}
+
 TfliteModel::TfliteModel(const std::string& path, Device device, int cpu_threads)
     : path_(path), device_(device) {
+    const auto t0 = std::chrono::steady_clock::now();
     model_ = TfLiteModelCreateFromFile(path.c_str());
     if (!model_) throw std::runtime_error("failed to load model: " + path);
 
@@ -88,6 +107,13 @@ TfliteModel::TfliteModel(const std::string& path, Device device, int cpu_threads
             TfLiteGpuDelegateOptionsV2 o = TfLiteGpuDelegateOptionsV2Default();
             o.is_precision_loss_allowed = 1;  // fp16 compute
             o.inference_preference = TFLITE_GPU_INFERENCE_PREFERENCE_SUSTAINED_SPEED;
+            if (!g_cache_dir.empty()) {
+                cache_dir_ = g_cache_dir;
+                token_ = cache_token(path, device);
+                o.experimental_flags |= TFLITE_GPU_EXPERIMENTAL_FLAGS_ENABLE_SERIALIZATION;
+                o.serialization_dir = cache_dir_.c_str();
+                o.model_token = token_.c_str();
+            }
             delegate_ = TfLiteGpuDelegateV2Create(&o);
             break;
         }
@@ -102,6 +128,12 @@ TfliteModel::TfliteModel(const std::string& path, Device device, int cpu_threads
                 o.gpu_options.performance_mode = kGpuHigh;
             }
             o.log_level = kLogLevelWarn;
+            if (!g_cache_dir.empty()) {
+                cache_dir_ = g_cache_dir;
+                token_ = cache_token(path, device);
+                o.cache_dir = cache_dir_.c_str();
+                o.model_token = token_.c_str();
+            }
             delegate_ = TfLiteQnnDelegateCreate(&o);
             break;
         }
@@ -118,6 +150,13 @@ TfliteModel::TfliteModel(const std::string& path, Device device, int cpu_threads
         in_info_.push_back(read_info(TfLiteInterpreterGetInputTensor(interp_, i)));
     for (int i = 0; i < TfLiteInterpreterGetOutputTensorCount(interp_); ++i)
         out_info_.push_back(read_info(TfLiteInterpreterGetOutputTensor(interp_, i)));
+    init_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+double TfliteModel::warmup(int n) {
+    double ms = 0;
+    for (int i = 0; i < n; ++i) ms = invoke();  // inputs hold whatever AllocateTensors left; only timing matters
+    return ms;
 }
 
 TfliteModel::~TfliteModel() {
