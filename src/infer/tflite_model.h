@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <memory>
 #include <string>
 #include <vector>
@@ -13,6 +14,29 @@ struct TfLiteDelegate;
 struct TfLiteTensor;
 
 namespace dms {
+
+// One model run split in three: preprocessing (crop / warp / resize / normalize / input copy),
+// inference (TfLiteInterpreterInvoke), postprocessing (output dequantize / decode / NMS / unmap).
+struct StageTimes {
+    double pre_ms = 0, infer_ms = 0, post_ms = 0;
+    double total_ms() const { return pre_ms + infer_ms + post_ms; }
+};
+
+// Times a run(): construct at its start, call infer_begin() / infer_end() around invoke(); the
+// destructor (at return) fills `out`.
+class StageClock {
+public:
+    explicit StageClock(StageTimes& out) : out_(out), t0_(clock::now()), t1_(t0_), t2_(t0_) {}
+    ~StageClock() { out_ = {ms(t0_, t1_), ms(t1_, t2_), ms(t2_, clock::now())}; }
+    void infer_begin() { t1_ = clock::now(); }
+    void infer_end() { t2_ = clock::now(); }
+
+private:
+    using clock = std::chrono::steady_clock;
+    static double ms(clock::time_point a, clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); }
+    StageTimes& out_;
+    clock::time_point t0_, t1_, t2_;
+};
 
 // Which accelerator a model runs on. GPU uses the TFLite OpenCL delegate,
 // QNN_GPU / HTP use libQnnTFLiteDelegate, CPU uses XNNPACK.

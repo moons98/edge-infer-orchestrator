@@ -43,6 +43,12 @@ struct PipelineConfig {
     OneEuroConfig filter_head{0.5, 0.03}, filter_gaze{0.5, 0.01};
 };
 
+// When a job was handed to its worker, started and finished (steady-clock seconds).
+struct JobTiming {
+    double posted = 0, start = 0, done = 0;
+    double queue_ms() const { return (start - posted) * 1e3; }
+};
+
 // Landmark-worker output, one per processed frame.
 struct TrackResult {
     Frame frame;
@@ -52,6 +58,8 @@ struct TrackResult {
     std::optional<Roi> roi;       // crop for the next frame's landmark run (unset = lost)
     std::optional<FaceMesh> mesh;
     long mesh_seq = -1;           // frame the mesh came from (older than frame.seq while held)
+    JobTiming job;
+    std::optional<StageTimes> det_times, lm_times;  // set when that model ran on this frame
 };
 
 // CPU-stage output: everything computed from one mesh. pose / gaze angles are One Euro
@@ -62,6 +70,15 @@ struct FaceState {
     std::optional<FusedGaze> gaze;
     EyeUse eye_use = EyeUse::BOTH;  // which eyes this frame's head yaw allows (EAR and eyeLook)
     float raw_head_yaw = 0, raw_head_pitch = 0, raw_gaze_yaw = 0, raw_gaze_pitch = 0;
+    JobTiming job;
+    std::optional<StageTimes> bs_times;  // set when blendshapes ran on this mesh
+    double pnp_gaze_ms = 0;              // PnP + eye selection + gaze fusion + filters
+};
+
+struct AttribResult {
+    FaceAttrib attrib;
+    StageTimes times;
+    JobTiming job;
 };
 
 // Device workers and the per-frame flow between them:
@@ -90,7 +107,7 @@ public:
 
     std::optional<Stamped<TrackResult>> track() const { return track_.get(); }
     std::optional<Stamped<FaceState>> face() const { return face_.get(); }
-    std::optional<Stamped<FaceAttrib>> attrib() const { return attrib_.get(); }
+    std::optional<Stamped<AttribResult>> attrib() const { return attrib_.get(); }
 
     std::vector<ModelStat> stats() const;
     long dropped() const;
@@ -101,12 +118,12 @@ private:
 
     Worker& worker_for(Device d);
     bool due(Slot s, double t) const;
-    void record(Slot s, double t, double ms);
+    void record(Slot s, double t, const StageTimes& st, double queue_ms);
     void publish_track(TrackResult r, const Frame& f);
-    void run_track(const Frame& f);                                   // landmark worker
+    void run_track(const Frame& f, double posted);                    // landmark worker
     void detect(const Frame& f, TrackResult& r);                      // landmark worker
-    void run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Size frame);  // CPU worker
-    void run_attrib(Roi face, const Frame& f);                        // attr worker
+    void run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Size frame, double posted);  // CPU worker
+    void run_attrib(Roi face, const Frame& f, double posted);         // attr worker
     // post (lockstep) or try_post (live); a refused job counts as a skip for `slot`.
     bool dispatch(Worker& w, Slot slot, std::function<void()> job);
 
@@ -134,7 +151,7 @@ private:
 
     Mailbox<TrackResult> track_;
     Mailbox<FaceState> face_;
-    Mailbox<FaceAttrib> attrib_;
+    Mailbox<AttribResult> attrib_;
     std::mutex pub_mu_;  // signals "a mailbox got a new value" to waiters
     std::condition_variable pub_cv_;
     void notify_published();

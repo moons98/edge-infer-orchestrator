@@ -97,11 +97,14 @@ BlazeFaceDetector::BlazeFaceDetector(const std::string& path, Device dev, float 
 }
 
 std::vector<FaceDet> BlazeFaceDetector::run(const cv::Mat& rgb) {
+    StageClock clk(times_);
     const Letterbox lb = letterbox(rgb, in_w_, in_h_, 0);
     cv::Mat f;
     lb.canvas.convertTo(f, CV_32FC3, 1.0 / 127.5, -1.0);
     model_->set_input_float(0, f);
-    last_ms_ = model_->invoke();
+    clk.infer_begin();
+    model_->invoke();
+    clk.infer_end();
 
     const auto regs = model_->output_float(o_regs_);
     const auto scores = model_->output_float(o_scores_);
@@ -185,10 +188,13 @@ Roi FaceLandmarker::roi_from_mesh(const FaceMesh& mesh) {
 }
 
 FaceMesh FaceLandmarker::run(const cv::Mat& rgb, const Roi& roi) {
+    StageClock clk(times_);
     cv::Matx23f a;
     cv::Mat crop = crop_roi(rgb, roi, in_w_, in_h_, &a);
     model_->set_input_image(0, crop);
-    last_ms_ = model_->invoke();
+    clk.infer_begin();
+    model_->invoke();
+    clk.infer_end();
 
     FaceMesh mesh;
     const float s = model_->output_float(o_scores_).at(0);
@@ -224,6 +230,7 @@ FaceBlendshapes::FaceBlendshapes(const std::string& path, Device dev)
     : model_(std::make_unique<TfliteModel>(path, dev)) {}
 
 Blendshapes FaceBlendshapes::run(const FaceMesh& mesh) {
+    StageClock clk(times_);
     if (mesh.pts.size() < 478) throw std::runtime_error("blendshapes need a 478-point mesh");
     // MediaPipe feeds absolute image-pixel (x, y) of the subset (LandmarksToTensor with IMAGE_SIZE).
     cv::Mat in(146, 2, CV_32F);
@@ -232,7 +239,9 @@ Blendshapes FaceBlendshapes::run(const FaceMesh& mesh) {
         in.at<float>(i, 1) = mesh.pts[kBlendshapeSubset[i]].y;
     }
     model_->set_input_float(0, in);
-    last_ms_ = model_->invoke();
+    clk.infer_begin();
+    model_->invoke();
+    clk.infer_end();
     const auto out = model_->output_float(0);
     Blendshapes b;
     for (size_t i = 0; i < b.v.size() && i < out.size(); ++i) b.v[i] = out[i];
@@ -247,9 +256,12 @@ FaceAttribNet::FaceAttribNet(const std::string& path, Device dev)
 }
 
 FaceAttrib FaceAttribNet::run(const cv::Mat& rgb, const Roi& face_roi) {
+    StageClock clk(times_);
     cv::Mat crop = crop_roi(rgb, face_roi, in_w_, in_h_);
     model_->set_input_image(0, crop);
-    last_ms_ = model_->invoke();
+    clk.infer_begin();
+    model_->invoke();
+    clk.infer_end();
     const auto p = model_->output_float(0);
     FaceAttrib a;
     a.left_eye_open = p.at(0);

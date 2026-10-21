@@ -29,7 +29,7 @@ class BlazeFaceDetector {
 public:
     BlazeFaceDetector(const std::string& path, Device dev, float conf = 0.5f, float iou = 0.3f);
     std::vector<FaceDet> run(const cv::Mat& rgb);
-    double last_ms() const { return last_ms_; }
+    const StageTimes& times() const { return times_; }  // of the last run()
     TfliteModel& model() { return *model_; }
 
 private:
@@ -38,7 +38,7 @@ private:
     std::vector<cv::Point2f> anchors_;  // normalized centers, fixed size 1x1
     int o_regs_, o_scores_;
     float conf_, iou_;
-    double last_ms_ = 0;
+    StageTimes times_;
 };
 
 // ---- MediaPipe face mesh v2: 478 landmarks ------------------------------------
@@ -55,7 +55,7 @@ public:
     FaceLandmarker(const std::string& path, Device dev);
     // Landmarks for the face inside `roi`.
     FaceMesh run(const cv::Mat& rgb, const Roi& roi);
-    double last_ms() const { return last_ms_; }
+    const StageTimes& times() const { return times_; }  // of the last run()
     TfliteModel& model() { return *model_; }
 
     static Roi roi_from_detection(const FaceDet& det);
@@ -65,7 +65,7 @@ private:
     std::unique_ptr<TfliteModel> model_;
     int in_w_, in_h_;
     int o_scores_, o_lms_;
-    double last_ms_ = 0;
+    StageTimes times_;
 };
 
 // ---- MediaPipe face blendshapes: 52 ARKit coefficients from 146 v2 landmarks -----
@@ -78,12 +78,12 @@ class FaceBlendshapes {
 public:
     FaceBlendshapes(const std::string& path, Device dev);
     Blendshapes run(const FaceMesh& mesh);
-    double last_ms() const { return last_ms_; }
+    const StageTimes& times() const { return times_; }  // of the last run()
     TfliteModel& model() { return *model_; }
 
 private:
     std::unique_ptr<TfliteModel> model_;
-    double last_ms_ = 0;
+    StageTimes times_;
 };
 
 // ---- face_attrib_net: glasses / mask / sunglasses (eye openness is unreliable) --------------------------------------
@@ -96,13 +96,13 @@ class FaceAttribNet {
 public:
     FaceAttribNet(const std::string& path, Device dev);
     FaceAttrib run(const cv::Mat& rgb, const Roi& face_roi);
-    double last_ms() const { return last_ms_; }
+    const StageTimes& times() const { return times_; }  // of the last run()
     TfliteModel& model() { return *model_; }
 
 private:
     std::unique_ptr<TfliteModel> model_;
     int in_w_, in_h_;
-    double last_ms_ = 0;
+    StageTimes times_;
 };
 
 // ---- landmark-derived measures -----------------------------------------------

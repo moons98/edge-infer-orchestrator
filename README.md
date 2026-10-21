@@ -68,6 +68,10 @@ scripts/board.sh run --source media/clip.avi --out out.avi --csv out.csv   # vid
 Video files run in lockstep (every frame to completion, same CSV on every run); add `--realtime`
 to feed a file like a 30 fps camera instead (frames are skipped when a worker is busy).
 `--trace out.json` writes a per-worker timeline that opens in https://ui.perfetto.dev.
+Every second the log shows end-to-end latency (frame ready -> landmarks / judgement / display),
+result ages and per-model rate and latency; at exit a whole-run table gives queue / pre / infer /
+post / total p50/p95/p99 per model. `--stats out.csv` saves that table, `--timing out.csv` the
+per-frame stage times (any frame can be followed from decode to display).
 All threads are pinned to the big cores (4-7) by default (`--layout none` turns that off), and the
 capture thread and workers run SCHED_FIFO when the binary has CAP_SYS_NICE (`scripts/board.sh build`
 sets it with `sudo setcap`; `--no-rt` turns it off).

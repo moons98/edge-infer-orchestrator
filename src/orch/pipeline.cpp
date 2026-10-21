@@ -128,9 +128,9 @@ bool Pipeline::due(Slot s, double t) const {
     return st.last_run_t < 0 || t - st.last_run_t >= 1.0 / st.target_hz - 1e-3;
 }
 
-void Pipeline::record(Slot s, double t, double ms) {
+void Pipeline::record(Slot s, double t, const StageTimes& st, double queue_ms) {
     std::lock_guard<std::mutex> lk(stats_mu_);
-    stats_[s].record(t, ms);
+    stats_[s].record(t, st.pre_ms, st.infer_ms, st.post_ms, queue_ms);
 }
 
 std::vector<ModelStat> Pipeline::stats() const {
@@ -172,14 +172,14 @@ bool Pipeline::dispatch(Worker& w, Slot slot, std::function<void()> job) {
 
 bool Pipeline::submit(const Frame& f) {
     if (cfg_.lockstep) {
-        lm_w_->post([this, f] { run_track(f); });
+        lm_w_->post([this, f, posted = Trace::now()] { run_track(f, posted); });
         // The track job fans out to the CPU / attr workers before it finishes, and those may call
         // back into another worker; two passes over all workers covers that depth.
         for (int pass = 0; pass < 2; ++pass)
             for (auto& kv : workers_) kv.second->wait_idle();
         return true;
     }
-    if (lm_w_->try_post([this, f] { run_track(f); })) return true;
+    if (lm_w_->try_post([this, f, posted = Trace::now()] { run_track(f, posted); })) return true;
     std::lock_guard<std::mutex> lk(stats_mu_);
     ++dropped_;
     return false;
@@ -224,7 +224,8 @@ void Pipeline::detect(const Frame& f, TrackResult& r) {
         TraceScope ts(trace_, det_w_->name(), "blazeface", f.seq);
         dets = det_->run(f.rgb);
     });
-    record(DET, f.t, det_->last_ms());
+    record(DET, f.t, det_->times(), r.job.queue_ms());
+    r.det_times = det_->times();
     r.det_ran = true;
     r.det_n = static_cast<int>(dets.size());
     if (!dets.empty()) {
@@ -235,9 +236,11 @@ void Pipeline::detect(const Frame& f, TrackResult& r) {
     }
 }
 
-void Pipeline::run_track(const Frame& f) {
+void Pipeline::run_track(const Frame& f, double posted) {
     const double t = f.t;
     TrackResult r;
+    r.job.posted = posted;
+    r.job.start = Trace::now();
     const bool tracking = roi_.has_value();
     if (!tracking) detect(f, r);  // lost: find the face before anything else
 
@@ -247,7 +250,7 @@ void Pipeline::run_track(const Frame& f) {
         Roi face = *roi_;
         face.width *= kAttrRoiScale;
         face.height *= kAttrRoiScale;
-        dispatch(*attr_w_, ATTR, [this, face, f] { run_attrib(face, f); });
+        dispatch(*attr_w_, ATTR, [this, face, f, posted = Trace::now()] { run_attrib(face, f, posted); });
     }
     // Landmarks whenever there is a ROI; the mesh gives the next frame's ROI.
     bool fresh = false;
@@ -257,7 +260,8 @@ void Pipeline::run_track(const Frame& f) {
             TraceScope ts(trace_, lm_w_->name(), "landmark", f.seq);
             m = lm_->run(f.rgb, *roi_);
         });
-        record(LM, t, lm_->last_ms());
+        record(LM, t, lm_->times(), r.job.queue_ms());
+        r.lm_times = lm_->times();
         if (m.score >= cfg_.landmark_min_score) {
             mesh_ = std::move(m);
             mesh_from_ = f.stamp();
@@ -272,10 +276,13 @@ void Pipeline::run_track(const Frame& f) {
     // CPU stage on new meshes only, stamped with the mesh's own frame (blendshapes and PnP must
     // match the landmarks). A held mesh would give the same result again, so it is not re-sent.
     if (fresh) {
-        if (dispatch(*cpu_w_, BS, [this, mesh = mesh_, from = mesh_from_, size = f.rgb.size()] { run_face(mesh, from, size); }))
+        if (dispatch(*cpu_w_, BS, [this, mesh = mesh_, from = mesh_from_, size = f.rgb.size(), posted = Trace::now()] {
+                run_face(mesh, from, size, posted);
+            }))
             face_cleared_ = false;
     } else if (!mesh_ && !face_cleared_) {
-        face_cleared_ = dispatch(*cpu_w_, BS, [this, from = f.stamp()] { run_face(std::nullopt, from, {}); });
+        face_cleared_ =
+            dispatch(*cpu_w_, BS, [this, from = f.stamp(), posted = Trace::now()] { run_face(std::nullopt, from, {}, posted); });
     }
     if (!mesh_) attrib_.clear();
 
@@ -287,16 +294,20 @@ void Pipeline::run_track(const Frame& f) {
     r.roi = roi_;
     r.mesh = mesh_;
     r.mesh_seq = mesh_ ? mesh_from_.seq : -1;
+    r.job.done = Trace::now();
     publish_track(std::move(r), f);
 }
 
-void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Size frame) {
+void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Size frame, double posted) {
     FaceState s;
+    s.job.posted = posted;
+    s.job.start = Trace::now();
     if (!mesh) {
         blend_.reset();
         eye_sel_.reset();
         for (OneEuro* f : {&f_head_yaw_, &f_head_pitch_, &f_head_roll_, &f_gaze_yaw_, &f_gaze_pitch_}) f->reset();
-        face_.put(s, from, Trace::now());
+        s.job.done = Trace::now();
+        face_.put(s, from, s.job.done);
         notify_published();
         return;
     }
@@ -306,11 +317,13 @@ void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Size frame
             TraceScope ts(trace_, bs_w_->name(), "blendshape", from.seq);
             b = bs_->run(*mesh);
         });
-        record(BS, from.t, bs_->last_ms());
+        record(BS, from.t, bs_->times(), s.job.queue_ms());
+        s.bs_times = bs_->times();
         blend_ = b;
     }
     {
         TraceScope ts(trace_, cpu_w_->name(), "pnp+gaze", from.seq);
+        const double t0 = Trace::now();
         const HeadPose hp = pnp_.estimate(*mesh, frame);
         if (hp.valid) {
             s.pose = hp;
@@ -338,20 +351,26 @@ void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Size frame
             d /= static_cast<float>(cv::norm(d));
             s.gaze->dir2d = {d[0], d[1]};
         }
+        s.pnp_gaze_ms = (Trace::now() - t0) * 1e3;
     }
     s.blend = blend_;
-    face_.put(std::move(s), from, Trace::now());
+    s.job.done = Trace::now();
+    face_.put(std::move(s), from, s.job.done);
     notify_published();
 }
 
-void Pipeline::run_attrib(Roi face, const Frame& f) {
-    FaceAttrib a;
+void Pipeline::run_attrib(Roi face, const Frame& f, double posted) {
+    AttribResult a;
+    a.job.posted = posted;
+    a.job.start = Trace::now();
     {
         TraceScope ts(trace_, attr_w_->name(), "face_attrib", f.seq);
-        a = attr_->run(f.rgb, face);
+        a.attrib = attr_->run(f.rgb, face);
     }
-    record(ATTR, f.t, attr_->last_ms());
-    attrib_.put(a, f.stamp(), Trace::now());
+    a.times = attr_->times();
+    record(ATTR, f.t, a.times, a.job.queue_ms());
+    a.job.done = Trace::now();
+    attrib_.put(a, f.stamp(), a.job.done);
 }
 
 }  // namespace dms

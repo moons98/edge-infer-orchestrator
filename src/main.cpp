@@ -8,6 +8,7 @@
 //
 // Each stage publishes its latest result; the main thread reads whatever is newest.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -29,6 +30,7 @@
 #include "io/frame_source.h"
 #include "io/recorder.h"
 #include "orch/affinity.h"
+#include "orch/model_stat.h"
 #include "orch/pipeline.h"
 #include "orch/trace.h"
 #include "ui/overlay.h"
@@ -42,7 +44,7 @@ struct Args {
     std::string source = "cam";
     int width = 1280, height = 720, fps = 0;  // 0 = source default (camera picks, files use their own)
     bool display = false, realtime = false, verbose = false, debug = false, perf = true, print_config = false;
-    std::string out, csv, trace;
+    std::string out, csv, trace, timing, stats;
     long max_frames = -1;
     AppConfig cfg;
 };
@@ -73,6 +75,8 @@ void usage() {
         "  --out FILE.avi    write overlay video\n"
         "  --csv FILE.csv    per-frame log (EAR, eye state, head pose, gaze, attrib, judgement)\n"
         "  --trace FILE.json per-job timeline of every worker (open in ui.perfetto.dev)\n"
+        "  --timing FILE.csv per-frame stage times: queue / pre / infer / post per model, judged, shown\n"
+        "  --stats FILE.csv  latency summary of the run (p50 / p95 / p99 per model and stage, e2e)\n"
         "  --realtime        pace file input at its native fps and drop frames like a camera\n"
         "  --max-frames N    stop after N frames\n"
         "  --verbose         print model tensor info");
@@ -128,6 +132,8 @@ Args parse(int argc, char** argv) {
         else if (k == "--out") a.out = need(i);
         else if (k == "--csv") a.csv = need(i);
         else if (k == "--trace") a.trace = need(i);
+        else if (k == "--timing") a.timing = need(i);
+        else if (k == "--stats") a.stats = need(i);
         else if (k == "--realtime") a.realtime = true;
         else if (k == "--max-frames") a.max_frames = std::stol(need(i));
         else if (k == "--verbose") a.verbose = true;
@@ -145,7 +151,7 @@ constexpr double kFaceWaitS = 0.015;
 //   saturated by stress-ng: 12.5/23.7 -> 5.5/13.2, blendshapes p99 187 -> 3.1 ms).
 //   Moving display/output to the A55s makes overlay + encode 105 ms (9 fps), so it stays big.
 struct Layout {
-    Placement main, capture;  // main = display / output / logs (and the feeder it starts)
+    Placement main, capture, feeder;  // main = display / output / logs
     std::map<std::string, Placement> workers;
 };
 
@@ -159,6 +165,10 @@ Layout make_layout(const std::string& name, bool rt) {
     }
     if (rt) {
         l.capture.rt_prio = 1;
+        // Above capture: capture wakes the feeder and goes straight on to decode the next frame on
+        // the same core; a normal-priority feeder then waited out that decode (frame ready ->
+        // submitted 4.5 ms p50, 7.3 ms p95). The feeder only hands the frame over.
+        l.feeder.rt_prio = 2;
         l.workers["CPU"].rt_prio = 2;
         l.workers["GPU"].rt_prio = 3;  // landmark feeds everything else
         l.workers["NPU"].rt_prio = 3;
@@ -237,11 +247,25 @@ int main(int argc, char** argv) try {
                           "present,calibrated,zone,off_road_s,distract_alarm,alert,glasses_on,sunglasses_on,mask_on,"
                           "blinks,microsleeps,eye_note,head_yaw_raw,head_pitch_raw,gaze_yaw_raw,gaze_pitch_raw\n");
     }
+    // Per-frame stage times (ms after the frame was ready, unless noted): enough to follow any
+    // frame from decode to display. Model columns are empty when that model did not run on it.
+    FILE* timing = nullptr;
+    if (!a.timing.empty()) {
+        timing = std::fopen(a.timing.c_str(), "w");
+        if (!timing) throw std::runtime_error("cannot write " + a.timing);
+        std::fprintf(timing, "seq,t,track_posted,track_start,track_queue,det_pre,det_infer,det_post,lm_pre,lm_infer,lm_post,track_done,"
+                             "face_seq,face_queue,bs_pre,bs_infer,bs_post,pnp_gaze,face_done,"
+                             "attr_seq,attr_queue,attr_pre,attr_infer,attr_post,attr_done,judged,shown\n");
+    }
+    // End to end, from the frame being ready (decoded): landmarks published, judgement made, shown.
+    // For a webcam add the ~7 ms MJPEG decode before "ready"; files in lockstep also count the
+    // time a decoded frame waits for the previous one, so these are meaningful live / --realtime.
+    LatencySeries e2e_lm, e2e_judged, e2e_shown, age_face, age_attr;
     if (a.display) cv::namedWindow("dms", cv::WINDOW_AUTOSIZE);
     bool show_debug = a.debug, show_perf = a.perf;
 
     Frame frame;
-    double fps = 0, last_log = -1, lat_ema = 0;
+    double fps = 0, last_log = -1, lat_ema = 0, first_t = 0, last_t = 0;
     long frames = 0, last_seq = -1, face_checked = 0, face_mismatch = 0;
     const double wall0 = now_s();
     double prev_wall = wall0;
@@ -253,6 +277,8 @@ int main(int argc, char** argv) try {
     std::thread feeder;
     if (!lockstep)
         feeder = std::thread([&] {
+            if (const std::string err = apply_to_this_thread(layout.feeder); !err.empty())
+                std::printf("feeder placement: %s\n", err.c_str());
             Frame f;
             while (cap.next(f)) pipe.submit(f);
             feeding_done = true;
@@ -278,13 +304,15 @@ int main(int argc, char** argv) try {
         last_seq = tr->seq;
         TrackResult& r = tr->value;
         const double t = tr->frame_t;
+        if (frames == 0) first_t = t;
+        last_t = t;
         cv::Mat& bgr = r.frame.bgr;
         // Draw head pose / gaze from the mesh being shown: give the CPU stage (a few ms after the
         // landmarks) a short deadline, then fall back to the held result.
         const auto fs = r.mesh && r.mesh_seq == r.frame.seq ? pipe.wait_face(r.frame.seq, kFaceWaitS) : pipe.face();
         const auto at = pipe.attrib();
         const FaceState face = fs ? fs->value : FaceState{};
-        const std::optional<FaceAttrib> attrib = at ? std::optional<FaceAttrib>(at->value) : std::nullopt;
+        const std::optional<FaceAttrib> attrib = at ? std::optional<FaceAttrib>(at->value.attrib) : std::nullopt;
         const double lat_ms = (tr->done_wall - r.frame.wall) * 1e3;  // frame ready -> landmarks published
         lat_ema = frames == 0 ? lat_ms : 0.9 * lat_ema + 0.1 * lat_ms;
         // Head pose / gaze must come from the mesh being shown; in lockstep always, live may lag.
@@ -320,6 +348,7 @@ int main(int argc, char** argv) try {
             din.attrib = AccessoryProbs{attrib->glasses, attrib->sunglasses, attrib->mask};
         for (const auto& e : dms.update(din))
             std::printf("EVENT t=%.2f %s %s\n", e.t, to_string(e.alert), e.on ? "on" : "off");
+        const double judged_wall = now_s();
         const EyeStateMachine& eyes = dms.eyes();
 
         if (csv) {
@@ -403,19 +432,56 @@ int main(int argc, char** argv) try {
             }
         }
 
-        if (t - last_log >= 2.0) {
+        const double shown_wall = now_s();
+        const double ready = r.frame.wall;
+        e2e_lm.add((r.job.done - ready) * 1e3);
+        e2e_judged.add((judged_wall - ready) * 1e3);
+        e2e_shown.add((shown_wall - ready) * 1e3);
+        // Result age at judgement: how old the input frame of each sample-and-held result is.
+        if (fs) age_face.add((judged_wall - fs->frame_wall) * 1e3);
+        if (at) age_attr.add((judged_wall - at->frame_wall) * 1e3);
+
+        if (timing) {
+            auto ms = [&](double w) { return (w - ready) * 1e3; };
+            auto stage = [&](const std::optional<StageTimes>& st) {
+                if (st) std::fprintf(timing, "%.3f,%.3f,%.3f,", st->pre_ms, st->infer_ms, st->post_ms);
+                else std::fprintf(timing, ",,,");
+            };
+            std::fprintf(timing, "%ld,%.4f,%.3f,%.3f,%.3f,", r.frame.seq, t, ms(r.job.posted), ms(r.job.start), r.job.queue_ms());
+            stage(r.det_times);
+            stage(r.lm_times);
+            std::fprintf(timing, "%.3f,", ms(r.job.done));
+            // CPU-stage and face_attrib columns only when their result is for this frame.
+            if (fs && fs->seq == r.frame.seq) {
+                std::fprintf(timing, "%ld,%.3f,", fs->seq, face.job.queue_ms());
+                stage(face.bs_times);
+                std::fprintf(timing, "%.3f,%.3f,", face.pnp_gaze_ms, ms(face.job.done));
+            } else {
+                std::fprintf(timing, ",,,,,,,");
+            }
+            if (at && at->seq == r.frame.seq) {
+                const auto& ar = at->value;
+                std::fprintf(timing, "%ld,%.3f,%.3f,%.3f,%.3f,%.3f,", at->seq, ar.job.queue_ms(), ar.times.pre_ms,
+                             ar.times.infer_ms, ar.times.post_ms, ms(ar.job.done));
+            } else {
+                std::fprintf(timing, ",,,,,,");
+            }
+            std::fprintf(timing, "%.3f,%.3f\n", ms(judged_wall), ms(shown_wall));
+        }
+
+        if (t - last_log >= 1.0) {
             last_log = t;
-            // age = how old each shown result's input frame is at display time (sample-and-hold).
-            auto age = [&](double frame_wall) { return (wall - frame_wall) * 1e3; };
-            std::printf("t=%6.1f fps=%5.1f drop cap=%ld pipe=%ld lat=%.1fms age lm=%.0f face=%.0f attr=%.0fms %s eyes=%-7s zone=%-5s alert=%s ear=%s |",
-                        t, fps, cap.dropped(), pipe.dropped(), lat_ema, age(r.frame.wall), fs ? age(fs->frame_wall) : -1.0,
-                        at ? age(at->frame_wall) : -1.0, dms.present() ? "PRESENT" : "ABSENT", to_string(eyes.state()),
-                        to_string(dms.distraction().zone()), to_string(dms.alerts().shown()),
-                        ear ? std::to_string(((*ear)[0] + (*ear)[1]) / 2).substr(0, 5).c_str() : "-");
+            std::printf("t=%6.1f %4.1ffps drop %ld/%ld | e2e p50/p99 lm %.1f/%.1f judged %.1f/%.1f shown %.1f/%.1f ms"
+                        " | age face %.0f attr %.0f ms |",
+                        t, fps, cap.dropped(), pipe.dropped(), e2e_lm.window_pct(50), e2e_lm.window_pct(99),
+                        e2e_judged.window_pct(50), e2e_judged.window_pct(99), e2e_shown.window_pct(50), e2e_shown.window_pct(99),
+                        age_face.window_pct(50), age_attr.window_pct(50));
             for (const auto& s : stats)
-                if (s.runs) std::printf(" %s:%s %.1fms %.0f/%.0fHz skip=%ld", s.name.c_str(), s.device.c_str(), s.ema_ms,
-                                        s.measured_hz(t), s.target_hz, s.skipped);
-            std::printf("\n");
+                if (s.runs)
+                    std::printf(" %s %.0fHz %.1f/%.1f q%.1f", s.name.c_str(), s.measured_hz(t), s.total.window_pct(50),
+                                s.total.window_pct(99), s.queue.window_pct(50));
+            std::printf(" | %s %s %s %s\n", dms.present() ? "PRESENT" : "ABSENT", to_string(eyes.state()),
+                        to_string(dms.distraction().zone()), to_string(dms.alerts().shown()));
         }
         ++frames;
     }
@@ -431,11 +497,47 @@ int main(int argc, char** argv) try {
     const double wall = now_s() - wall0;
     std::printf("done: %ld frames shown in %.1fs (%.1f fps), captured %ld (%.1f fps), dropped capture %ld pipeline %ld\n",
                 frames, wall, frames / wall, cap.captured(), cap.captured() / wall, cap.dropped(), pipe.dropped());
-    for (const auto& s : pipe.stats())
-        if (s.runs)
-            std::printf("  %-12s %-8s runs=%-5ld skipped=%-4ld ema=%.2fms\n", s.name.c_str(), s.device.c_str(), s.runs, s.skipped,
-                        s.ema_ms);
     std::printf("  head pose from the shown mesh: %ld/%ld frames\n", face_checked - face_mismatch, face_checked);
+    if (timing) std::fclose(timing);
+
+    // Run summary: whole-run percentiles per model and stage, then end to end.
+    const auto final_stats = pipe.stats();
+    const double span_s = frames > 1 ? std::max(1e-6, last_t - first_t) : 1.0;
+    FILE* sf = a.stats.empty() ? nullptr : std::fopen(a.stats.c_str(), "w");
+    if (!a.stats.empty() && !sf) std::fprintf(stderr, "cannot write %s\n", a.stats.c_str());
+    if (sf) std::fprintf(sf, "metric,device,runs,skipped,hz,stage,p50,p95,p99,mean\n");
+    auto cell = [](const LatencySeries& v) {
+        char b[48];
+        std::snprintf(b, sizeof(b), "%5.2f/%5.2f/%5.2f", v.run_pct(50), v.run_pct(95), v.run_pct(99));
+        return std::string(b);
+    };
+    std::printf("\nlatency, whole run, ms p50/p95/p99\n");
+    std::printf("  %-12s %-7s %5s %5s %5s  %-17s %-17s %-17s %-17s %-17s\n", "model", "device", "runs", "skip", "Hz", "queue", "pre",
+                "infer", "post", "total");
+    for (const auto& s : final_stats) {
+        if (!s.runs) continue;
+        const double hz = static_cast<double>(s.runs) / span_s;
+        std::printf("  %-12s %-7s %5ld %5ld %5.1f  %-17s %-17s %-17s %-17s %-17s\n", s.name.c_str(), s.device.c_str(), s.runs,
+                    s.skipped, hz, cell(s.queue).c_str(), cell(s.pre).c_str(), cell(s.infer).c_str(), cell(s.post).c_str(),
+                    cell(s.total).c_str());
+        if (sf)
+            for (const auto& [stage, v] : {std::pair<const char*, const LatencySeries*>{"queue", &s.queue}, {"pre", &s.pre},
+                                           {"infer", &s.infer}, {"post", &s.post}, {"total", &s.total}})
+                std::fprintf(sf, "%s,%s,%ld,%ld,%.2f,%s,%.3f,%.3f,%.3f,%.3f\n", s.name.c_str(), s.device.c_str(), s.runs, s.skipped,
+                             hz, stage, v->run_pct(50), v->run_pct(95), v->run_pct(99), v->run_mean());
+    }
+    for (const auto& [name, v] : {std::pair<const char*, const LatencySeries*>{"frame->landmarks", &e2e_lm},
+                                  {"frame->judged", &e2e_judged}, {"frame->shown", &e2e_shown},
+                                  {"age face (judged)", &age_face}, {"age attrib (judged)", &age_attr}}) {
+        std::printf("  %-20s %s\n", name, cell(*v).c_str());
+        if (sf)
+            std::fprintf(sf, "%s,,%zu,,,,%.3f,%.3f,%.3f,%.3f\n", name, v->count(), v->run_pct(50), v->run_pct(95), v->run_pct(99),
+                         v->run_mean());
+    }
+    if (sf) {
+        std::fclose(sf);
+        std::printf("stats: %s\n", a.stats.c_str());
+    }
     if (trace.enabled()) {
         trace.write_json(a.trace);
         std::printf("trace: %s\n", a.trace.c_str());
