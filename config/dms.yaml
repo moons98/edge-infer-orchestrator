@@ -21,6 +21,12 @@ models:
     path: "face_attrib_net_w8a8.tflite"
     device: "htp"
     hz: 2
+camera:
+  manual: 1
+  exposure: 250
+  gain: 64
+  fixed_white_balance: 1
+  fixed_focus: 1
 threads:
   layout: "big"
   realtime_priority: 1

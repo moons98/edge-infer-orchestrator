@@ -25,6 +25,12 @@ std::vector<ConfigEntry> config_entries(AppConfig& c) {
     model("blendshape", c.blendshape);
     model("face_attrib", c.face_attrib);
 
+    e.push_back({"camera/manual", &c.camera.manual});
+    e.push_back({"camera/exposure", &c.camera.exposure});
+    e.push_back({"camera/gain", &c.camera.gain});
+    e.push_back({"camera/fixed_white_balance", &c.camera.fixed_white_balance});
+    e.push_back({"camera/fixed_focus", &c.camera.fixed_focus});
+
     e.push_back({"threads/layout", &c.layout});
     e.push_back({"threads/realtime_priority", &c.realtime_priority});
     e.push_back({"threads/cache_dir", &c.cache_dir});

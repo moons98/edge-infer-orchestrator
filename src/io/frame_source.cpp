@@ -1,6 +1,7 @@
 #include "io/frame_source.h"
 
 #include <chrono>
+#include <cstdio>
 #include <stdexcept>
 
 #include <opencv2/imgcodecs.hpp>
@@ -19,7 +20,8 @@ double now_s() {
 
 }  // namespace
 
-std::unique_ptr<FrameSource> FrameSource::open(const std::string& spec, int width, int height, int fps) {
+std::unique_ptr<FrameSource> FrameSource::open(const std::string& spec, int width, int height, int fps,
+                                               const CameraControls& controls) {
     auto src = std::unique_ptr<FrameSource>(new FrameSource());
     src->fps_ = fps > 0 ? fps : 30;
 
@@ -48,10 +50,14 @@ std::unique_ptr<FrameSource> FrameSource::open(const std::string& spec, int widt
         src->cap_.set(cv::CAP_PROP_FPS, fps > 0 ? fps : 30);
         src->cap_.set(cv::CAP_PROP_CONVERT_RGB, 0);
         src->cap_.set(cv::CAP_PROP_BUFFERSIZE, 1);
+        src->controls_ = controls;
+        src->controls_pending_ = controls.manual != 0;
+        src->apply_controls();
         src->mjpeg_ = true;
         src->live_ = true;
         if (fps <= 0) src->fps_ = 30;
-        src->desc_ = "usb " + dev + " MJPEG " + std::to_string(width) + "x" + std::to_string(height);
+        src->desc_ = "usb " + dev + " MJPEG " + std::to_string(width) + "x" + std::to_string(height) +
+                     (controls.manual ? " fixed exposure / gain / white balance / focus" : " auto exposure");
     } else if (spec.rfind("gst:", 0) == 0) {
         src->cap_.open(spec.substr(4), cv::CAP_GSTREAMER);
         src->live_ = true;
@@ -82,6 +88,16 @@ std::unique_ptr<FrameSource> FrameSource::open(const std::string& spec, int widt
     return src;
 }
 
+void FrameSource::apply_controls() {
+    if (!controls_.manual) return;
+    // Manual mode first: an exposure value written while still on auto is ignored.
+    cap_.set(cv::CAP_PROP_AUTO_EXPOSURE, 1);  // V4L2_EXPOSURE_MANUAL
+    cap_.set(cv::CAP_PROP_EXPOSURE, controls_.exposure);
+    cap_.set(cv::CAP_PROP_GAIN, controls_.gain);
+    if (controls_.fixed_white_balance) cap_.set(cv::CAP_PROP_AUTO_WB, 0);
+    if (controls_.fixed_focus) cap_.set(cv::CAP_PROP_AUTOFOCUS, 0);
+}
+
 bool FrameSource::read(cv::Mat& bgr, double& t) {
     if (!still_.empty()) {
         bgr = still_.clone();
@@ -91,6 +107,15 @@ bool FrameSource::read(cv::Mat& bgr, double& t) {
     if (mjpeg_) {
         cv::Mat raw;
         if (!cap_.read(raw) || raw.empty()) return false;
+        if (controls_pending_) {
+            // OpenCV starts the stream on the first read, which put the C920 back on its own
+            // exposure (read back 77 / gain 9 instead of 250 / 64, and frames skipped again).
+            controls_pending_ = false;
+            apply_controls();
+            std::printf("camera: exposure %d gain %d auto_wb %d autofocus %d\n", static_cast<int>(cap_.get(cv::CAP_PROP_EXPOSURE)),
+                        static_cast<int>(cap_.get(cv::CAP_PROP_GAIN)), static_cast<int>(cap_.get(cv::CAP_PROP_AUTO_WB)),
+                        static_cast<int>(cap_.get(cv::CAP_PROP_AUTOFOCUS)));
+        }
         bgr = cv::imdecode(raw, cv::IMREAD_COLOR);
         if (bgr.empty()) return false;
     } else if (!cap_.read(bgr) || bgr.empty()) {

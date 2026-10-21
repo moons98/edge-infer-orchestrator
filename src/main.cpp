@@ -196,7 +196,7 @@ int main(int argc, char** argv) try {
     if (const std::string err = apply_to_this_thread(layout.main); !err.empty()) std::printf("main placement: %s\n", err.c_str());
     auto path = [&](const std::string& p) { return p.empty() || p[0] == '/' ? p : cfg.model_dir + "/" + p; };
 
-    auto source = FrameSource::open(a.source, a.width, a.height, a.fps);
+    auto source = FrameSource::open(a.source, a.width, a.height, a.fps, cfg.camera);
     // Files without --realtime run every frame to completion (same result on every run).
     const bool lockstep = !source->is_live() && !a.realtime;
     std::printf("source: %s (%d fps)\n", source->description().c_str(), source->fps());

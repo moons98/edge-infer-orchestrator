@@ -18,9 +18,21 @@ namespace dms {
 //   gst:<pipeline>   any GStreamer pipeline ending in appsink
 //   *.jpg|*.png      still image, repeated at `fps`
 //   anything else    video file
+// UVC webcam controls (usb source only). The C920 left on auto exposure / white balance /
+// continuous focus skipped 2-3 frames every 0.6 s (26.7 fps); with all of them fixed it held
+// 30.1 fps with no gap over 2 x 60 s.
+struct CameraControls {
+    int manual = 1;          // 0 = leave the camera on its automatic settings
+    int exposure = 250;      // exposure_time_absolute, 100 us units; the C920 rounds to its own steps (250 -> 156)
+    int gain = 64;           // 0..255
+    int fixed_white_balance = 1;
+    int fixed_focus = 1;     // continuous autofocus off, focus stays where it is
+};
+
 class FrameSource {
 public:
-    static std::unique_ptr<FrameSource> open(const std::string& spec, int width, int height, int fps);
+    static std::unique_ptr<FrameSource> open(const std::string& spec, int width, int height, int fps,
+                                             const CameraControls& controls = {});
 
     bool read(cv::Mat& bgr, double& t);
     bool is_live() const { return live_; }
@@ -31,6 +43,9 @@ private:
     cv::VideoCapture cap_;
     cv::Mat still_;
     bool mjpeg_ = false;  // cap_ returns raw JPEG bytes; decode in read()
+    CameraControls controls_;
+    bool controls_pending_ = false;  // re-apply once streaming (the stream start resets them)
+    void apply_controls();
     int fps_ = 30;
     long frame_idx_ = 0;
     double last_file_t_ = -1;  // video files: previous frame's timestamp

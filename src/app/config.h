@@ -7,6 +7,7 @@
 #include "dms/dms_monitor.h"
 #include "dms/eye_select.h"
 #include "dms/one_euro.h"
+#include "io/frame_source.h"
 
 namespace dms {
 
@@ -25,6 +26,8 @@ struct AppConfig {
     ModelSpec landmark{"face_landmarks_detector.tflite", "gpu", 0};
     ModelSpec blendshape{"face_blendshapes.tflite", "cpu", 30};
     ModelSpec face_attrib{"face_attrib_net_w8a8.tflite", "htp", 2};  // accessories rarely change
+
+    CameraControls camera;       // usb webcam: fixed exposure / gain / white balance / focus
 
     std::string layout = "big";  // big | none
     int realtime_priority = 1;   // SCHED_FIFO for capture and workers when allowed (0 = off)
