@@ -194,6 +194,19 @@ int main() {
         });
         check(h.eye_note() == DmsMonitor::EyeNote::HEAD_DOWN && h.alerts().shown() == Alert::DISTRACTED,
               "monitor: head down + low EAR -> looking down -> DISTRACTED, not DROWSY");
+        // Eyes close a frame before the head-down is seen: the leftover CLOSED must not pause the
+        // distraction timer (it did for the eye state's 0.5 s grace).
+        DmsMonitor k;
+        run(0, 6.5, 30, [&](double t) { k.update(in(t, 0.3f, {0, 20})); });
+        run(6.5, 6.8, 30, [&](double t) { k.update(in(t, 0.11f, {0, -30})); });  // closing, head still level
+        double alarm_t = -1;
+        run(6.8, 11, 30, [&](double t) {
+            DmsInput i = in(t, 0.11f, {0, -30});
+            i.head = Angles{0, 12};
+            k.update(i);
+            if (alarm_t < 0 && k.alerts().shown() == Alert::DISTRACTED) alarm_t = t;
+        });
+        check(alarm_t > 0 && alarm_t < 6.5 + 3.5 + 0.1, "monitor: head down right after closing -> distraction on time");
         DmsMonitor s;
         auto sun = [&](double t, float ear) {
             DmsInput i = in(t, ear, {0, 20});

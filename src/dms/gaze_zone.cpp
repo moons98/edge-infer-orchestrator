@@ -100,7 +100,7 @@ void DistractionMonitor::update(double t, std::optional<Angles> rel, bool eyes_c
     if (rel) {
         last_gaze_t_ = t;
         zone_ = classify(*rel, zone_ == Zone::ROAD || zone_ == Zone::UNKNOWN, cfg_.zone);
-    } else if (t - last_gaze_t_ > cfg_.grace_s) {
+    } else if (t - last_gaze_t_ > cfg_.grace_s + 1e-6) {  // slack: see eye_state.cpp kEps
         zone_ = Zone::AWAY;
     }  // short gap: keep the last zone
 

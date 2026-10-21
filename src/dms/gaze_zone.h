@@ -70,7 +70,7 @@ public:
     void update(double t, std::optional<Angles> rel, bool eyes_closed);
     Zone zone() const { return zone_; }
     double off_road_s() const { return off_s_; }
-    bool alarm() const { return off_s_ >= cfg_.alarm_s; }
+    bool alarm() const { return off_s_ >= cfg_.alarm_s - 1e-6; }
     const DistractionConfig& config() const { return cfg_; }
     void reset();
 

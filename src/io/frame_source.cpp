@@ -65,6 +65,17 @@ std::unique_ptr<FrameSource> FrameSource::open(const std::string& spec, int widt
         src->cap_.open(spec);
         const double f = src->cap_.get(cv::CAP_PROP_FPS);
         if (f > 0) src->fps_ = static_cast<int>(f + 0.5);
+        // The header rate can be wrong (ffmpeg's v4l2 copy of a 30 fps webcam says 60): estimate it
+        // from the first frames' timestamps instead.
+        cv::VideoCapture probe(spec);
+        double t_first = -1, t_last = -1;
+        int n = 0;
+        for (; n < 60 && probe.grab(); ++n) {
+            const double ms = probe.get(cv::CAP_PROP_POS_MSEC);
+            if (n == 0) t_first = ms;
+            t_last = ms;
+        }
+        if (n > 10 && t_last > t_first) src->fps_ = static_cast<int>((n - 1) * 1000.0 / (t_last - t_first) + 0.5);
         src->desc_ = "video " + spec;
     }
     if (!src->cap_.isOpened()) throw std::runtime_error("cannot open source: " + spec);
@@ -90,8 +101,12 @@ bool FrameSource::read(cv::Mat& bgr, double& t) {
         if (t0_ < 0) t0_ = n;
         t = n - t0_;
     } else {
-        // Frame index based: CAP_PROP_POS_MSEC is unreliable for some containers.
-        t = static_cast<double>(frame_idx_) / fps_;
+        // The frame's own timestamp, so a recording replays with the camera's real timing (gaps
+        // where it skipped frames included). Fall back to index / rate if it is missing or goes
+        // backwards.
+        const double ms = cap_.get(cv::CAP_PROP_POS_MSEC);
+        t = ms >= 0 && ms / 1000.0 > last_file_t_ ? ms / 1000.0 : static_cast<double>(frame_idx_) / fps_;
+        last_file_t_ = t;
     }
     ++frame_idx_;
     return true;

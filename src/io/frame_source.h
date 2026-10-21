@@ -33,6 +33,7 @@ private:
     bool mjpeg_ = false;  // cap_ returns raw JPEG bytes; decode in read()
     int fps_ = 30;
     long frame_idx_ = 0;
+    double last_file_t_ = -1;  // video files: previous frame's timestamp
     bool live_ = false;
     double t0_ = -1;
     std::string desc_;

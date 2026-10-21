@@ -25,7 +25,7 @@ void AlertManager::step(double t, Alert a, bool cond, std::vector<AlertEvent>& e
         return;
     }
     if (s.clear_since < 0) s.clear_since = t;
-    if (t - s.on_since >= cfg_.min_on_s && t - s.clear_since >= cfg_.clear_s) {
+    if (t - s.on_since >= cfg_.min_on_s - 1e-6 && t - s.clear_since >= cfg_.clear_s - 1e-6) {
         s.on = false;
         ev.push_back({t, a, false});
     }

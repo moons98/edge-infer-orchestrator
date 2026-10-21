@@ -2,6 +2,13 @@
 
 namespace dms {
 
+namespace {
+// Time thresholds compare with a microsecond of slack: frame times computed as index / fps and
+// read from a file's timestamps differ in the last bits, and an exact 0.2 s boundary must not
+// flip a decision between the two.
+constexpr double kEps = 1e-6;
+}  // namespace
+
 const char* to_string(EyeState s) {
     switch (s) {
         case EyeState::UNKNOWN: return "UNKNOWN";
@@ -28,7 +35,7 @@ void EyeStateMachine::commit(EyeState s, double since) {
 void EyeStateMachine::track_closure(double t, std::optional<float> ear) {
     if (!ear) {
         // A closure interrupted by missing data is not measured.
-        if (raw_closed_ && t - last_valid_t_ > cfg_.grace_s) raw_closed_ = false;
+        if (raw_closed_ && t - last_valid_t_ > cfg_.grace_s + kEps) raw_closed_ = false;
         return;
     }
     const bool closed = raw_closed_ ? *ear < cfg_.ear_open : *ear < cfg_.ear_close;
@@ -62,7 +69,7 @@ void EyeStateMachine::update(double t, std::optional<float> ear) {
         const float thr = state_ == EyeState::CLOSED ? cfg_.ear_open : cfg_.ear_close;
         raw = *ear < thr ? EyeState::CLOSED : EyeState::OPEN;
     } else {
-        raw = t - last_valid_t_ > cfg_.grace_s ? EyeState::UNKNOWN : state_;
+        raw = t - last_valid_t_ > cfg_.grace_s + kEps ? EyeState::UNKNOWN : state_;
     }
 
     if (raw != candidate_) {
@@ -70,12 +77,12 @@ void EyeStateMachine::update(double t, std::optional<float> ear) {
         candidate_since_ = t;
     }
     // UNKNOWN commits immediately (grace already applied); OPEN/CLOSED need to hold.
-    if (candidate_ != state_ && (candidate_ == EyeState::UNKNOWN || t - candidate_since_ >= cfg_.debounce_s))
+    if (candidate_ != state_ && (candidate_ == EyeState::UNKNOWN || t - candidate_since_ >= cfg_.debounce_s - kEps))
         commit(candidate_, candidate_since_);
 
     if (state_ == EyeState::CLOSED) {
         closed_s_ = t - closed_since_;
-        if (closed_s_ >= cfg_.alarm_s) alarm_ = true;
+        if (closed_s_ >= cfg_.alarm_s - kEps) alarm_ = true;
     } else if (state_ == EyeState::OPEN) {
         closed_s_ = 0;
     }
