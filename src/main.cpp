@@ -301,6 +301,8 @@ int main(int argc, char** argv) try {
             feeding_done = true;
         });
 
+    double calib_restart_t = -10;
+    bool calib_ready = false;
     int idle_after_done = 0;
     for (;;) {
         if (a.max_frames >= 0 && frames >= a.max_frames) break;
@@ -365,6 +367,17 @@ int main(int argc, char** argv) try {
             din.attrib = AccessoryProbs{attrib->glasses, attrib->sunglasses, attrib->mask};
         for (const auto& e : dms.update(din))
             std::printf("EVENT t=%.2f %s %s\n", e.t, to_string(e.alert), e.on ? "on" : "off");
+        {
+            const Baseline& b = dms.baseline();
+            // Once per episode: while the head keeps moving it restarts on every frame.
+            if (b.last_restart_t() >= 0 && b.last_restart_t() - calib_restart_t > 1.0)
+                std::printf("CALIB t=%.2f starting over (%s)\n", b.last_restart_t(), to_string(b.last_restart()));
+            if (b.last_restart_t() != calib_restart_t) calib_restart_t = b.last_restart_t();
+            if (b.ready() != calib_ready && b.ready())
+                std::printf("CALIB t=%.2f done: head yaw %+.1f pitch %+.1f, gaze yaw %+.1f pitch %+.1f\n", b.ready_t(), b.head().yaw,
+                            b.head().pitch, b.gaze().yaw, b.gaze().pitch);
+            calib_ready = b.ready();
+        }
         const double judged_wall = now_s();
         const EyeStateMachine& eyes = dms.eyes();
 

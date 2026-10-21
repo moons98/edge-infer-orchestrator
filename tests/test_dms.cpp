@@ -94,6 +94,46 @@ int main() {
         check(!c.ready(), "baseline: head turning during calibration restarts it");
         run(3.1, 6.3, 30, [&](double t) { c.update(t, Angles{2.f, -23.f}, Angles{1.f, 3.f}); });
         check(c.ready() && std::abs(c.gaze().pitch - 3) < 0.01f, "baseline: calibrates on the next steady 3s");
+
+        // A big move starts over at once, not after the 3 s window.
+        Baseline m;
+        run(0, 1.5, 30, [&](double t) { m.update(t, Angles{t < 1 ? 0.f : 20.f, -23.f}, Angles{0, 0}); });
+        check(m.last_restart() == Baseline::Restart::MOVED && m.last_restart_t() < 1.2 && m.progress(1.49) < 0.2,
+              "baseline: 20 deg head move restarts within a few frames");
+        run(1.5, 4.1, 30, [&](double t) { m.update(t, Angles{20.f, -23.f}, Angles{0, 0}); });
+        check(m.ready() && std::abs(m.ready_t() - 4.0) < 0.04 && std::abs(m.head().yaw - 20) < 0.01f,
+              "baseline: ready 3 s after the restart");
+
+        // Face lost for longer than max_gap_s: start over; a blink-length gap does not.
+        Baseline g;
+        run(0, 3.1, 30, [&](double t) {
+            if (t < 1.0 || t >= 1.3) g.update(t, Angles{0, -23.f}, Angles{0, 0});
+        });
+        check(g.ready() && g.last_restart() == Baseline::Restart::NONE, "baseline: 0.3 s gap (blink) keeps going");
+        Baseline l;
+        run(0, 3.1, 30, [&](double t) {
+            if (t < 1.0 || t >= 1.8) l.update(t, Angles{0, -23.f}, Angles{0, 0});
+        });
+        check(!l.ready() && l.last_restart() == Baseline::Restart::LOST, "baseline: 0.8 s without a face starts over");
+        run(3.1, 4.9, 30, [&](double t) { l.update(t, Angles{0, -23.f}, Angles{0, 0}); });
+        check(l.ready() && std::abs(l.ready_t() - 4.8) < 0.04, "baseline: ready 3 s after the face came back");
+        Baseline e;
+        run(0, 3.1, 30, [&](double t) {
+            const bool closed = t >= 1.0 && t < 2.0;
+            e.update(t, Angles{0, -23.f}, closed ? std::nullopt : std::optional<Angles>(Angles{0, 4.f}));
+        });
+        check(e.ready() && e.last_restart() == Baseline::Restart::NONE && std::abs(e.gaze().pitch - 4) < 0.01f,
+              "baseline: eyes closed 1 s (head still seen) keeps going");
+        Baseline z;
+        run(0, 3.1, 30, [&](double t) { z.update(t, Angles{0, -23.f}, t < 1.0 ? std::optional<Angles>(Angles{0, 4.f}) : std::nullopt); });
+        check(!z.ready(), "baseline: mostly eyes closed -> not enough gaze, keeps collecting");
+        // Settling slowly after a turn: ready 3 s after the head is still, not after a window
+        // that started mid-turn and is thrown away whole.
+        Baseline s2;
+        run(0, 6, 30, [&](double t) { s2.update(t, Angles{t < 1 ? -40.f + 40.f * static_cast<float>(t) : 0.f, -23.f}, Angles{0, 0}); });
+        check(s2.ready() && s2.ready_t() < 4.3, "baseline: ready ~3 s after settling from a slow turn");
+        l.reset();
+        check(!l.ready() && l.last_restart() == Baseline::Restart::NONE, "baseline: reset clears it");
     }
     {
         ZoneConfig z;

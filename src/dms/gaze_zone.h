@@ -1,5 +1,6 @@
 #pragma once
 
+#include <deque>
 #include <optional>
 #include <vector>
 
@@ -13,33 +14,53 @@ struct Angles {
 // The driver's own "looking at the road" direction, taken while they settle in. The camera
 // sits below and to the side of the face, so straight ahead is not (0, 0) (head pitch reads
 // about -23 deg on the test videos).
-// Over calib_s of open-eyed samples the head must hold still (90th percentile distance from the
-// median <= max_head_spread_deg, else start over); the baselines are the medians of head pose
-// and of gaze. Gaze itself is not used to decide stillness: eyeLook jitters by 10-30 deg even
-// when looking ahead, and the median takes care of it.
+// It is taken from the last calib_s seconds in which the head held still: the 90th percentile
+// distance from the median head pose stays within max_head_spread_deg. When the head moves, the
+// oldest samples are dropped until that holds again, so calibration finishes calib_s after the
+// driver settles (not after a fixed window that happened to start mid-turn). The baselines are
+// the medians of head pose and of gaze. Gaze itself is not used to decide stillness: eyeLook
+// jitters by 10-30 deg even when looking ahead, and the median takes care of it.
+// No head pose for max_gap_s (face lost) starts over; eyes closed only leave out gaze samples.
 struct BaselineConfig {
     double calib_s = 3.0;
     float max_head_spread_deg = 5.0f;
+    double max_gap_s = 0.5;
 };
 
 class Baseline {
 public:
+    // Why the last attempt started over (shown to the driver).
+    enum class Restart { NONE, MOVED, LOST };
+
     explicit Baseline(BaselineConfig cfg = {}) : cfg_(cfg) {}
-    // Samples with no head or gaze (no face, eyes closed) are skipped.
+    // head: none = no face. gaze: none when it is not to be trusted (eyes closed).
     void update(double t, std::optional<Angles> head, std::optional<Angles> gaze);
     bool ready() const { return ready_; }
     double progress(double t) const;  // 0..1 while calibrating
     Angles head() const { return head_; }
     Angles gaze() const { return gaze_; }
+    double ready_t() const { return ready_t_; }  // when it calibrated
+    Restart last_restart() const { return restart_; }
+    double last_restart_t() const { return restart_t_; }
+    const BaselineConfig& config() const { return cfg_; }
     void reset();
 
 private:
+    struct Sample {
+        double t;
+        Angles head;
+        std::optional<Angles> gaze;
+    };
+
     BaselineConfig cfg_;
     bool ready_ = false;
-    double start_ = -1;
-    std::vector<Angles> heads_, gazes_;
+    double last_sample_t_ = -1, ready_t_ = -1;
+    Restart restart_ = Restart::NONE;
+    double restart_t_ = -1;
+    std::deque<Sample> win_;  // the still stretch so far
     Angles head_, gaze_;
 };
+const char* to_string(Baseline::Restart r);
 
 // Where the gaze is relative to the baseline. ROAD within +-yaw_deg / +-pitch_deg; once outside,
 // it has to come back within the smaller *_back_deg box (hysteresis at the edge).

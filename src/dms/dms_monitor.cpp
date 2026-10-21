@@ -61,9 +61,9 @@ std::vector<AlertEvent> DmsMonitor::update(const DmsInput& in) {
     // holds it for its grace period) must not pause the distraction timer or hide the gaze.
     const bool closed = eye_note_ == EyeNote::NONE && eyes_.state() == EyeState::CLOSED;
 
-    // Calibrate on open-eyed samples only.
+    // Head stillness from every frame with a face, gaze only from open eyes.
     const bool open = eyes_.state() == EyeState::OPEN || eye_note_ == EyeNote::SUNGLASSES;
-    if (open) base_.update(in.t, in.head, in.gaze);
+    base_.update(in.t, in.head, open ? in.gaze : std::nullopt);
 
     gaze_rel_.reset();
     if (in.gaze && base_.ready()) gaze_rel_ = Angles{in.gaze->yaw - base_.gaze().yaw, in.gaze->pitch - base_.gaze().pitch};

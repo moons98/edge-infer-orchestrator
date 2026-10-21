@@ -170,6 +170,41 @@ void alert_banner(cv::Mat& img, const FrameView& v) {
     text(img, sub, {band.x + (band.width - ss.width) / 2, band.y + 80}, kWhite, 0.6);
 }
 
+// Calibration prompt, top centre between the state panel and the icons: while the road baseline
+// is being taken, then its values for a few seconds once it is.
+void calibration_card(cv::Mat& img, const FrameView& v) {
+    const DmsMonitor& m = *v.dms;
+    const Baseline& b = m.baseline();
+    constexpr double kShowDoneS = 3.0, kShowRestartS = 2.0;
+    if (!m.present() || (b.ready() && v.t - b.ready_t() > kShowDoneS)) return;
+    // Between the state panel (ends at x 392) and the accessory icons (start 264 px from the right).
+    const int x0 = 404, x1 = img.cols - 276;
+    const cv::Rect box(x0, 12, x1 - x0, 112);
+    panel(img, box);
+    char buf[160];
+    auto centered = [&](const std::string& s, int y, const cv::Scalar& c, double scale, int font = kFont, int thick = 1) {
+        int base = 0;
+        const cv::Size sz = cv::getTextSize(s, font, scale, thick, &base);
+        cv::putText(img, s, {box.x + (box.width - sz.width) / 2, y}, font, scale, c, thick, cv::LINE_AA);
+    };
+    if (b.ready()) {
+        auto deg = [](float a) { return std::round(a) + 0.f; };  // -0.3 -> 0, not "-0"
+        centered("CALIBRATED", box.y + 38, kGreen, 1.0, cv::FONT_HERSHEY_DUPLEX, 2);
+        std::snprintf(buf, sizeof(buf), "straight ahead = head yaw %+.0f pitch %+.0f, gaze yaw %+.0f pitch %+.0f deg",
+                      deg(b.head().yaw), deg(b.head().pitch), deg(b.gaze().yaw), deg(b.gaze().pitch));
+        centered(buf, box.y + 70, kWhite, 0.5);
+        centered("press c to calibrate again", box.y + 96, kGray, 0.45);
+        return;
+    }
+    centered("LOOK STRAIGHT AHEAD", box.y + 38, kCyan, 1.0, cv::FONT_HERSHEY_DUPLEX, 2);
+    std::snprintf(buf, sizeof(buf), "hold still for %.0f s to set your road direction", b.config().calib_s);
+    centered(buf, box.y + 64, kWhite, 0.5);
+    bar(img, {box.x + 60, box.y + 76, box.width - 120, 10}, b.progress(v.t), kCyan);
+    if (b.last_restart() != Baseline::Restart::NONE && v.t - b.last_restart_t() <= kShowRestartS)
+        centered(b.last_restart() == Baseline::Restart::MOVED ? "head moved - starting over" : "face lost - starting over",
+                 box.y + 104, kYellow, 0.5);
+}
+
 void perf_panel(cv::Mat& img, const FrameView& v) {
     const int rows = static_cast<int>(v.stats->size());
     const cv::Rect box(12, img.rows - 12 - 22 * (rows + 2) - 10, 520, 22 * (rows + 2) + 10);
@@ -277,6 +312,7 @@ void draw_overlay(cv::Mat& img, const FrameView& v) {
     }
     if (v.perf && v.stats) perf_panel(img, v);
     if (v.debug) debug_numbers(img, v);
+    if (v.dms) calibration_card(img, v);
     if (v.dms) alert_banner(img, v);
 }
 

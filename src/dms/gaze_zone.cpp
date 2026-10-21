@@ -16,15 +16,24 @@ float median(std::vector<float> v) {
 
 void Baseline::reset() {
     ready_ = false;
-    start_ = -1;
-    heads_.clear();
-    gazes_.clear();
+    last_sample_t_ = ready_t_ = restart_t_ = -1;
+    restart_ = Restart::NONE;
+    win_.clear();
+}
+
+const char* to_string(Baseline::Restart r) {
+    switch (r) {
+        case Baseline::Restart::NONE: return "NONE";
+        case Baseline::Restart::MOVED: return "MOVED";
+        case Baseline::Restart::LOST: return "LOST";
+    }
+    return "?";
 }
 
 double Baseline::progress(double t) const {
     if (ready_) return 1;
-    if (start_ < 0) return 0;
-    return std::min(1.0, (t - start_) / cfg_.calib_s);
+    if (win_.empty()) return 0;
+    return std::min(1.0, (t - win_.front().t) / cfg_.calib_s);
 }
 
 namespace {
@@ -38,26 +47,50 @@ Angles median_of(const std::vector<Angles>& v) {
     return {median(ys), median(ps)};
 }
 
+// 90th percentile distance from the median: a few outlier frames (PnP spikes) are tolerated.
+float spread(const std::vector<Angles>& v, Angles m) {
+    std::vector<float> d;
+    for (const auto& s : v) d.push_back(std::hypot(s.yaw - m.yaw, s.pitch - m.pitch));
+    std::nth_element(d.begin(), d.begin() + d.size() * 9 / 10, d.end());
+    return d[d.size() * 9 / 10];
+}
+
 }  // namespace
 
 void Baseline::update(double t, std::optional<Angles> head, std::optional<Angles> gaze) {
-    if (ready_ || !head || !gaze) return;
-    if (start_ < 0) start_ = t;
-    heads_.push_back(*head);
-    gazes_.push_back(*gaze);
-    if (t - start_ < cfg_.calib_s) return;
-
-    const Angles m = median_of(heads_);
-    std::vector<float> d;
-    for (const auto& s : heads_) d.push_back(std::hypot(s.yaw - m.yaw, s.pitch - m.pitch));
-    std::sort(d.begin(), d.end());
-    if (d[d.size() * 9 / 10] > cfg_.max_head_spread_deg) {  // head moved: not settled yet
-        reset();
-        return;
+    if (ready_ || !head) return;  // no face: caught by the gap check when it comes back
+    if (!win_.empty() && t - last_sample_t_ > cfg_.max_gap_s + 1e-6) {
+        win_.clear();
+        restart_ = Restart::LOST;
+        restart_t_ = t;
     }
+    last_sample_t_ = t;
+    win_.push_back({t, *head, gaze});
+
+    std::vector<Angles> heads;
+    for (const auto& s : win_) heads.push_back(s.head);
+    Angles m = median_of(heads);
+    if (spread(heads, m) > cfg_.max_head_spread_deg) {
+        // Moved: drop from the old end until the rest is still again.
+        while (heads.size() > 1 && spread(heads, m) > cfg_.max_head_spread_deg) {
+            win_.pop_front();
+            heads.erase(heads.begin());
+            m = median_of(heads);
+        }
+        restart_ = Restart::MOVED;
+        restart_t_ = t;
+    }
+    if (t - win_.front().t < cfg_.calib_s - 1e-6) return;
+
+    std::vector<Angles> gazes;
+    for (const auto& s : win_)
+        if (s.gaze) gazes.push_back(*s.gaze);
+    // Eyes closed through most of it: keep collecting until there is enough gaze to go on.
+    if (gazes.size() < win_.size() / 2) return;
     head_ = m;
-    gaze_ = median_of(gazes_);
+    gaze_ = median_of(gazes);
     ready_ = true;
+    ready_t_ = t;
 }
 
 const char* to_string(Zone z) {

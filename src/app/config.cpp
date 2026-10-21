@@ -62,6 +62,7 @@ std::vector<ConfigEntry> config_entries(AppConfig& c) {
 
     e.push_back({"baseline/calib_s", &d.baseline.calib_s});
     e.push_back({"baseline/max_head_spread_deg", &d.baseline.max_head_spread_deg});
+    e.push_back({"baseline/max_gap_s", &d.baseline.max_gap_s});
 
     e.push_back({"distraction/alarm_s", &d.distraction.alarm_s});
     e.push_back({"distraction/grace_s", &d.distraction.grace_s});

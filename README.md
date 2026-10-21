@@ -82,6 +82,10 @@ sets it with `sudo setcap`; `--no-rt` turns it off).
 while a browser is connected; through ssh: `ssh -L 8080:localhost:8080 $BOARD`). The page has
 buttons for the keys below and also takes them from the keyboard.
 
+At start (and after `c`) the driver is asked to look straight ahead: the road direction is
+taken from the last 3 s in which the head held still, and judging distraction starts once it is
+set. Moving the head or losing the face starts it over, with the reason shown.
+
 With `--display`: `d` toggles the debug overlay (mesh, ROI, head axes, raw numbers), `p` the
 performance panel, `c` recalibrates the road baseline, `q` / Esc quits. `--out` records the same
 overlay on its own thread.
