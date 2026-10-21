@@ -28,6 +28,7 @@
 #include "dms/dms_monitor.h"
 #include "io/capture.h"
 #include "io/frame_source.h"
+#include "io/mjpeg_server.h"
 #include "io/recorder.h"
 #include "orch/affinity.h"
 #include "orch/model_stat.h"
@@ -45,6 +46,7 @@ struct Args {
     int width = 1280, height = 720, fps = 0;  // 0 = source default (camera picks, files use their own)
     bool display = false, realtime = false, verbose = false, debug = false, perf = true, print_config = false;
     std::string out, record, csv, trace, timing, stats;
+    int http_port = 0;  // 0 = off
     long max_frames = -1;
     AppConfig cfg;
 };
@@ -70,6 +72,8 @@ void usage() {
         "  --size WxH        camera size (default 1280x720), --fps N (default: camera picks, 14 on IMX708)\n"
         "  --display         show window (Wayland). Keys: d debug overlay, p performance panel,\n"
         "                    c recalibrate the road baseline, q / Esc quit\n"
+        "  --http PORT       serve the overlay as MJPEG at http://<board>:PORT/ with buttons for the same\n"
+        "                    keys (no monitor needed; ssh -L PORT:localhost:PORT to reach it through ssh)\n"
         "  --debug           start with the debug overlay (mesh, ROI, head axes, raw numbers)\n"
         "  --no-perf         start without the performance panel\n"
         "  --out FILE.avi    write overlay video\n"
@@ -129,6 +133,7 @@ Args parse(int argc, char** argv) {
             if (std::sscanf(s.c_str(), "%dx%d", &a.width, &a.height) != 2) throw std::invalid_argument("bad --size " + s);
         } else if (k == "--fps") a.fps = std::stoi(need(i));
         else if (k == "--display") a.display = true;
+        else if (k == "--http") a.http_port = std::stoi(need(i));
         else if (k == "--debug") a.debug = true;
         else if (k == "--no-perf") a.perf = false;
         else if (k == "--out") a.out = need(i);
@@ -243,6 +248,11 @@ int main(int argc, char** argv) try {
 
     std::unique_ptr<Recorder> recorder;
     if (!a.out.empty()) recorder = std::make_unique<Recorder>(a.out, src->fps(), lockstep);
+    std::unique_ptr<MjpegServer> http;
+    if (a.http_port > 0) {
+        http = std::make_unique<MjpegServer>(a.http_port);
+        std::printf("http: serving the overlay on port %d\n", a.http_port);
+    }
     FILE* csv = nullptr;
     if (!a.csv.empty()) {
         csv = std::fopen(a.csv.c_str(), "w");
@@ -400,7 +410,7 @@ int main(int argc, char** argv) try {
         if (dt > 0) fps = fps == 0 ? 1 / dt : 0.9 * fps + 0.1 / dt;
         const auto stats = pipe.stats();
 
-        if (a.display || !a.out.empty()) {
+        if (a.display || !a.out.empty() || http) {
             FrameView v;
             v.t = t;
             v.display_fps = fps;
@@ -428,15 +438,19 @@ int main(int argc, char** argv) try {
                 TraceScope ts(&trace, "main", "record", r.frame.seq);  // copy only; encoding is on its own thread
                 recorder->push(bgr);
             }
+            if (http) http->push(bgr);  // copy only; encoding and sending are on the server's thread
+            int key = -1;
             if (a.display) {
                 TraceScope ts(&trace, "main", "display", r.frame.seq);
                 cv::imshow("dms", bgr);
-                const int key = cv::waitKey(1) & 0xff;
-                if (key == 27 || key == 'q') break;
-                if (key == 'd') show_debug = !show_debug;
-                if (key == 'p') show_perf = !show_perf;
-                if (key == 'c') dms.recalibrate();
+                key = cv::waitKey(1);
+                if (key >= 0) key &= 0xff;
             }
+            if (http && key < 0) key = http->poll_key();
+            if (key == 27 || key == 'q') break;
+            if (key == 'd') show_debug = !show_debug;
+            if (key == 'p') show_perf = !show_perf;
+            if (key == 'c') dms.recalibrate();
         }
 
         const double shown_wall = now_s();
@@ -500,6 +514,8 @@ int main(int argc, char** argv) try {
         recorder.reset();  // flush
         std::printf("recorded %s (%ld frames skipped while encoding)\n", a.out.c_str(), skipped);
     }
+    if (http) std::printf("http: %ld frames sent, %ld skipped while encoding\n", http->sent(), http->skipped());
+    http.reset();
     if (csv) std::fclose(csv);
     if (!a.record.empty()) std::printf("raw recording %s: %ld frames\n", a.record.c_str(), cap.source().recorded());
     const double wall = now_s() - wall0;

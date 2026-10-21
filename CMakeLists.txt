@@ -40,6 +40,7 @@ add_library(dms_core STATIC
   src/io/frame_source.cpp
   src/io/capture.cpp
   src/io/recorder.cpp
+  src/io/mjpeg_server.cpp
   src/app/config.cpp
   src/orch/pipeline.cpp
   src/ui/overlay.cpp)
