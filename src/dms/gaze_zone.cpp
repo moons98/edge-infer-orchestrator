@@ -130,6 +130,8 @@ void DistractionMonitor::update(double t, std::optional<Angles> rel, bool eyes_c
     last_t_ = t;
     if (eyes_closed) return;  // hold zone and timer
 
+    // Off-road time counts from the first off-road frame: the interval before it was on the road.
+    const bool was_off = zone_ != Zone::ROAD && zone_ != Zone::UNKNOWN;
     if (rel) {
         last_gaze_t_ = t;
         zone_ = classify(*rel, zone_ == Zone::ROAD || zone_ == Zone::UNKNOWN, cfg_.zone);
@@ -138,7 +140,7 @@ void DistractionMonitor::update(double t, std::optional<Angles> rel, bool eyes_c
     }  // short gap: keep the last zone
 
     if (zone_ == Zone::ROAD) off_s_ = 0;
-    else if (zone_ != Zone::UNKNOWN) off_s_ += dt;
+    else if (zone_ != Zone::UNKNOWN && was_off) off_s_ += dt;
 }
 
 }  // namespace dms

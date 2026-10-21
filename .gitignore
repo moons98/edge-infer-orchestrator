@@ -15,6 +15,7 @@ docs/
 
 # Build outputs
 build/
+build-*/
 __pycache__/
 
 # Large or private artifacts, wherever they end up

@@ -246,7 +246,9 @@ int main() {
             k.update(i);
             if (alarm_t < 0 && k.alerts().shown() == Alert::DISTRACTED) alarm_t = t;
         });
-        check(alarm_t > 0 && alarm_t < 6.5 + 3.5 + 0.1, "monitor: head down right after closing -> distraction on time");
+        // Off road from 6.5; paused only while the eyes read CLOSED before the head-down is seen
+        // (6.7-6.8): 6.5 + 3.5 + 0.1.
+        check(alarm_t > 0 && alarm_t <= 6.5 + 3.5 + 0.1 + 1e-6, "monitor: head down right after closing -> distraction on time");
         DmsMonitor s;
         auto sun = [&](double t, float ear) {
             DmsInput i = in(t, ear, {0, 20});
@@ -263,6 +265,87 @@ int main() {
             s.update(i);
         });
         check(!s.present() && s.alerts().shown() == Alert::NONE, "monitor: driver leaves -> ABSENT, no alerts");
+        check(s.baseline().ready(), "monitor: baseline kept while absent");
+        s.recalibrate();
+        check(!s.baseline().ready(), "monitor: recalibrate starts the baseline over");
+
+        // Sunglasses: drowsiness is not judged, distraction still is.
+        DmsMonitor sd;
+        run(0, 8, 30, [&](double t) { sd.update(sun(t, 0.3f)); });
+        run(8, 12, 30, [&](double t) {
+            DmsInput i = sun(t, 0.3f);
+            i.gaze = Angles{35, 20};
+            sd.update(i);
+        });
+        check(sd.eye_note() == DmsMonitor::EyeNote::SUNGLASSES && sd.alerts().shown() == Alert::DISTRACTED,
+              "monitor: sunglasses + looking right -> DISTRACTED");
+
+        // Head down with low EAR (not judged), then head back up with the eyes still closed:
+        // drowsiness counts from when the eyes can be judged again.
+        DmsMonitor hb;
+        run(0, 6.5, 30, [&](double t) { hb.update(in(t, 0.3f, {0, 20})); });
+        run(6.5, 8.5, 30, [&](double t) {
+            DmsInput i = in(t, 0.11f, {0, -30});
+            i.head = Angles{0, 12};
+            hb.update(i);
+        });
+        double drowsy_t = -1;
+        run(8.5, 13, 30, [&](double t) {
+            hb.update(in(t, 0.11f, {0, 20}));
+            if (drowsy_t < 0 && hb.alerts().shown() == Alert::DROWSY) drowsy_t = t;
+        });
+        check(drowsy_t >= 8.5 + 3.0 - 1e-6 && drowsy_t < 8.5 + 3.0 + 0.1,
+              "monitor: head back up, eyes still closed -> DROWSY 3 s after the eyes are judged again");
+
+        // face_attrib on a face turned away is not trusted: the icons hold.
+        DmsMonitor at;
+        run(0, 6.5, 30, [&](double t) { at.update(in(t, 0.3f, {0, 20})); });
+        run(6.5, 9, 30, [&](double t) {
+            DmsInput i = in(t, 0.3f, {40, 20});
+            i.head = Angles{40, -23};
+            i.attrib = AccessoryProbs{0.1f, 0.98f, 0.0f};
+            at.update(i);
+        });
+        check(!at.accessories().worn(AccessoryMonitor::SUNGLASSES), "monitor: sunglasses reported on a turned face -> ignored");
+        run(9, 11, 30, [&](double t) {
+            DmsInput i = in(t, 0.3f, {0, 20});
+            i.attrib = AccessoryProbs{0.1f, 0.98f, 0.0f};
+            at.update(i);
+        });
+        check(at.accessories().worn(AccessoryMonitor::SUNGLASSES), "monitor: same result on a frontal face -> worn");
+    }
+    {
+        // The same scenario at 10, 15 and 30 Hz: alerts come on at the same times (within one
+        // update period), so the judgement does not depend on the camera or model rate.
+        auto scenario = [](double hz) {
+            DmsMonitor m;
+            std::vector<std::pair<Alert, double>> on;
+            run(0, 22, hz, [&](double t) {
+                DmsInput i;
+                i.t = t;
+                i.face = true;
+                i.head = Angles{0, -23};
+                i.attrib = AccessoryProbs{};
+                const bool away = t >= 7 && t < 11.5, closed = t >= 13 && t < 17.5;
+                i.ear = closed ? 0.1f : 0.3f;
+                i.gaze = away ? Angles{35, 20} : Angles{0, 20};
+                for (const auto& e : m.update(i))
+                    if (e.on) on.push_back({e.alert, e.t});
+            });
+            return on;
+        };
+        const auto ref = scenario(30);
+        bool same = ref.size() == 2 && ref[0].first == Alert::DISTRACTED && ref[1].first == Alert::DROWSY;
+        for (double hz : {10.0, 15.0}) {
+            const auto r = scenario(hz);
+            same &= r.size() == ref.size();
+            for (size_t k = 0; same && k < r.size(); ++k)
+                same &= r[k].first == ref[k].first && std::abs(r[k].second - ref[k].second) <= 1.0 / hz + 1e-6;
+        }
+        std::printf("      30 Hz: DISTRACTED %.2f s, DROWSY %.2f s\n", ref.size() > 0 ? ref[0].second : -1,
+                    ref.size() > 1 ? ref[1].second : -1);
+        check(same, "monitor: 10 / 15 / 30 Hz give the same alerts within one period");
+        check(ref.size() == 2 && std::abs(ref[0].second - (7 + 3.5)) < 1e-6, "monitor: DISTRACTED exactly 3.5 s after looking away");
     }
     {
         // Slow head turn 0 -> 55 -> 0 deg: each boundary crossed exactly once each way.

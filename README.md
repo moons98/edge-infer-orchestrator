@@ -55,6 +55,9 @@ export BOARD=ubuntu@<board-ip>
 scripts/board.sh test
 ```
 
+The judgement logic and its unit tests also build on a workstation without OpenCV or TFLite:
+`cmake -S . -B build-logic -DDMS_LOGIC_ONLY=ON && cmake --build build-logic && build-logic/test_dms`.
+
 Board packages: `libtensorflow-lite-qcom-dev`, `libqnn-dev`, OpenCV with GStreamer
 (`qtiqmmfsrc` for the MIPI camera). The board image used here ships TFLite 2.16 and QAIRT 2.46.
 
