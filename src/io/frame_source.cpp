@@ -145,14 +145,17 @@ bool FrameSource::read(cv::Mat& bgr, double& t) {
         return true;
     }
     if (!raw_index_.empty()) {
-        if (frame_idx_ >= static_cast<long>(raw_index_.size())) return false;
-        const RawFrame& f = raw_index_[frame_idx_];
+        const long n = static_cast<long>(raw_index_.size());
+        if (frame_idx_ >= n && !loop_) return false;
+        const long i = frame_idx_ % n;
+        if (i == 0 && frame_idx_ > 0) loop_offset_ += raw_index_.back().t - raw_index_.front().t + 1.0 / fps_;
+        const RawFrame& f = raw_index_[i];
         std::vector<uchar> buf(f.size);
         raw_in_.seekg(f.offset);
         if (!raw_in_.read(reinterpret_cast<char*>(buf.data()), f.size)) return false;
         bgr = cv::imdecode(buf, cv::IMREAD_COLOR);
         if (bgr.empty()) return false;
-        t = f.t;
+        t = f.t + loop_offset_;
         ++frame_idx_;
         return true;
     }
@@ -171,7 +174,11 @@ bool FrameSource::read(cv::Mat& bgr, double& t) {
         bgr = cv::imdecode(raw, cv::IMREAD_COLOR);
         if (bgr.empty()) return false;
     } else if (!cap_.read(bgr) || bgr.empty()) {
-        return false;
+        if (!loop_ || live_ || frame_idx_ == 0) return false;
+        // Next pass starts one frame after the last one.
+        cap_.set(cv::CAP_PROP_POS_FRAMES, 0);
+        if (!cap_.read(bgr) || bgr.empty()) return false;
+        loop_offset_ = last_file_t_ + 1.0 / fps_;
     }
     if (live_) {
         const double n = now_s();
@@ -188,10 +195,12 @@ bool FrameSource::read(cv::Mat& bgr, double& t) {
         }
     } else {
         // The frame's own timestamp, so a recording replays with the camera's real timing (gaps
-        // where it skipped frames included). Fall back to index / rate if it is missing or goes
-        // backwards.
+        // where it skipped frames included). If it is missing or goes backwards, one frame period
+        // after the previous frame. --loop: each pass continues where the last one ended.
         const double ms = cap_.get(cv::CAP_PROP_POS_MSEC);
-        t = ms >= 0 && ms / 1000.0 > last_file_t_ ? ms / 1000.0 : static_cast<double>(frame_idx_) / fps_;
+        const double ft = ms >= 0 ? loop_offset_ + ms / 1000.0 : -1;
+        const double next = last_file_t_ < 0 ? 0 : last_file_t_ + 1.0 / fps_;
+        t = ft >= 0 && ft > last_file_t_ ? ft : next;
         last_file_t_ = t;
     }
     ++frame_idx_;

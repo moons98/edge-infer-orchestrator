@@ -44,7 +44,7 @@ namespace {
 struct Args {
     std::string source = "cam";
     int width = 1280, height = 720, fps = 0;  // 0 = source default (camera picks, files use their own)
-    bool display = false, realtime = false, verbose = false, debug = false, perf = true, print_config = false;
+    bool display = false, realtime = false, loop = false, verbose = false, debug = false, perf = true, print_config = false;
     std::string out, record, csv, trace, timing, stats;
     int http_port = 0;  // 0 = off
     long max_frames = -1;
@@ -84,6 +84,7 @@ void usage() {
         "  --timing FILE.csv per-frame stage times: queue / pre / infer / post per model, judged, shown\n"
         "  --stats FILE.csv  latency summary of the run (p50 / p95 / p99 per model and stage, e2e)\n"
         "  --realtime        pace file input at its native fps and drop frames like a camera\n"
+        "  --loop            play a file over and over (timestamps keep increasing); stop with --max-frames\n"
         "  --max-frames N    stop after N frames\n"
         "  --verbose         print model tensor info");
 }
@@ -143,6 +144,7 @@ Args parse(int argc, char** argv) {
         else if (k == "--timing") a.timing = need(i);
         else if (k == "--stats") a.stats = need(i);
         else if (k == "--realtime") a.realtime = true;
+        else if (k == "--loop") a.loop = true;
         else if (k == "--max-frames") a.max_frames = std::stol(need(i));
         else if (k == "--verbose") a.verbose = true;
         else if (k == "-h" || k == "--help") { usage(); std::exit(0); }
@@ -205,6 +207,7 @@ int main(int argc, char** argv) try {
     auto path = [&](const std::string& p) { return p.empty() || p[0] == '/' ? p : cfg.model_dir + "/" + p; };
 
     auto source = FrameSource::open(a.source, a.width, a.height, a.fps, cfg.camera);
+    source->set_loop(a.loop);
     if (!a.record.empty()) {
         if (!source->record(a.record)) throw std::invalid_argument("--record needs a USB webcam source (--source usb)");
         std::printf("recording raw stream: %s (+ .ts.csv)\n", a.record.c_str());

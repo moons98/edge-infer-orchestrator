@@ -43,6 +43,8 @@ public:
     // re-encoding) to `path`, plus `path`.ts.csv with each frame's timestamp, so the recording
     // replays on the same clock the live run judged with. USB webcam only; false otherwise.
     bool record(const std::string& path);
+    // Files: start over at the end, timestamps continuing (long runs, a demo playing a clip).
+    void set_loop(bool on) { loop_ = on; }
     long recorded() const { return rec_frames_; }
 
     bool read(cv::Mat& bgr, double& t);
@@ -60,6 +62,8 @@ private:
     int fps_ = 30;
     long frame_idx_ = 0;
     double last_file_t_ = -1;  // video files: previous frame's timestamp
+    bool loop_ = false;
+    double loop_offset_ = 0;   // --loop: added to file timestamps after each pass
     // *.mjpeg replay: the raw stream and its index (timestamp, byte range per frame)
     struct RawFrame { double t; long offset, size; };
     std::ifstream raw_in_;

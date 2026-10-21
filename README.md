@@ -35,6 +35,8 @@ src/
 tests/     unit tests: eye state machine, DMS judgement logic, workers / mailbox
 scripts/   board.sh         sync / build / run on the board; fetch_models.sh
 tools/     bench_devices.sh per-device latency (on the board), prep_video.py, ear_separation.py
+           long_run.sh + long_run_report.py   stability run: temperatures, clocks, memory, latency per minute
+           eval_alerts.py   score a run's CSV against hand labels (alert timing, missed / false alerts)
 config/    dms.yaml (defaults), all_cpu.yaml (placement comparison)
 models/    downloaded models (git-ignored)
 ```
@@ -115,6 +117,13 @@ recordings under `bringup/logs/` on the board: `board.sh` sync deletes other boa
 ./build/dms --source usb --record bringup/logs/take1.mjpeg --csv bringup/logs/take1_live.csv
 ./build/dms --source bringup/logs/take1.mjpeg --csv bringup/logs/take1_replay.csv
 ```
+
+Evaluation: label a recording's intervals (`start,end,label` with closed / away / glasses /
+sunglasses / mask / absent; format in `tools/eval_alerts.py`), run it with `--csv`, then
+`python3 tools/eval_alerts.py labels.csv run.csv` gives each alert's timing error against the
+alarm time (Euro NCAP: +-0.2 s), missed and false alerts, eye-closure and icon timing.
+Stability: `tools/long_run.sh 12 --source F --realtime --loop --http 8080` on the board, then
+`python3 tools/long_run_report.py bringup/logs/long_<time>`.
 
 Or record a clip on a phone and convert it to the camera's size and rate, so time-based
 logic sees real durations:
