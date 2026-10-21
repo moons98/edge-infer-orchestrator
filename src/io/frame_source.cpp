@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <stdexcept>
 
+#include <vector>
+
 #include <opencv2/imgcodecs.hpp>
 
 namespace dms {
@@ -62,6 +64,25 @@ std::unique_ptr<FrameSource> FrameSource::open(const std::string& spec, int widt
         src->cap_.open(spec.substr(4), cv::CAP_GSTREAMER);
         src->live_ = true;
         src->desc_ = spec;
+    } else if (ends_with(spec, ".mjpeg")) {
+        // Our own raw recording: byte ranges and timestamps come from the index, not a container.
+        std::ifstream idx(spec + ".ts.csv");
+        if (!idx) throw std::runtime_error("cannot read " + spec + ".ts.csv (index written by --record)");
+        std::string line;
+        std::getline(idx, line);  // header
+        while (std::getline(idx, line)) {
+            long seq, offset, size;
+            double t;
+            if (std::sscanf(line.c_str(), "%ld,%lf,%ld,%ld", &seq, &t, &offset, &size) == 4)
+                src->raw_index_.push_back({t, offset, size});
+        }
+        src->raw_in_.open(spec, std::ios::binary);
+        if (!src->raw_in_ || src->raw_index_.empty()) throw std::runtime_error("cannot read raw recording " + spec);
+        const auto& ix = src->raw_index_;
+        if (ix.size() > 10 && ix.back().t > ix.front().t)
+            src->fps_ = static_cast<int>((ix.size() - 1) / (ix.back().t - ix.front().t) + 0.5);
+        src->desc_ = "raw recording " + spec + " (" + std::to_string(ix.size()) + " frames)";
+        return src;
     } else if (ends_with(spec, ".jpg") || ends_with(spec, ".jpeg") || ends_with(spec, ".png")) {
         src->still_ = cv::imread(spec, cv::IMREAD_COLOR);
         if (src->still_.empty()) throw std::runtime_error("cannot read image " + spec);
@@ -88,6 +109,25 @@ std::unique_ptr<FrameSource> FrameSource::open(const std::string& spec, int widt
     return src;
 }
 
+FrameSource::~FrameSource() {
+    if (rec_) std::fclose(rec_);
+    if (rec_ts_) std::fclose(rec_ts_);
+}
+
+bool FrameSource::record(const std::string& path) {
+    if (!mjpeg_) return false;
+    rec_ = std::fopen(path.c_str(), "wb");
+    rec_ts_ = std::fopen((path + ".ts.csv").c_str(), "w");
+    if (!rec_ || !rec_ts_) {
+        if (rec_) std::fclose(rec_);
+        if (rec_ts_) std::fclose(rec_ts_);
+        rec_ = rec_ts_ = nullptr;
+        throw std::runtime_error("cannot write " + path);
+    }
+    std::fprintf(rec_ts_, "seq,t,offset,size\n");
+    return true;
+}
+
 void FrameSource::apply_controls() {
     if (!controls_.manual) return;
     // Manual mode first: an exposure value written while still on auto is ignored.
@@ -104,8 +144,20 @@ bool FrameSource::read(cv::Mat& bgr, double& t) {
         t = static_cast<double>(frame_idx_++) / fps_;
         return true;
     }
+    if (!raw_index_.empty()) {
+        if (frame_idx_ >= static_cast<long>(raw_index_.size())) return false;
+        const RawFrame& f = raw_index_[frame_idx_];
+        std::vector<uchar> buf(f.size);
+        raw_in_.seekg(f.offset);
+        if (!raw_in_.read(reinterpret_cast<char*>(buf.data()), f.size)) return false;
+        bgr = cv::imdecode(buf, cv::IMREAD_COLOR);
+        if (bgr.empty()) return false;
+        t = f.t;
+        ++frame_idx_;
+        return true;
+    }
+    cv::Mat raw;
     if (mjpeg_) {
-        cv::Mat raw;
         if (!cap_.read(raw) || raw.empty()) return false;
         if (controls_pending_) {
             // OpenCV starts the stream on the first read, which put the C920 back on its own
@@ -125,6 +177,15 @@ bool FrameSource::read(cv::Mat& bgr, double& t) {
         const double n = now_s();
         if (t0_ < 0) t0_ = n;
         t = n - t0_;
+        if (rec_) {
+            // On the capture thread, before any frame is dropped: the recording holds every frame
+            // the camera delivered. ~100 KB/frame into the page cache, well under a millisecond.
+            const long size = static_cast<long>(raw.total() * raw.elemSize());
+            std::fwrite(raw.data, 1, size, rec_);
+            std::fprintf(rec_ts_, "%ld,%.9f,%ld,%ld\n", frame_idx_, t, rec_offset_, size);
+            rec_offset_ += size;
+            ++rec_frames_;
+        }
     } else {
         // The frame's own timestamp, so a recording replays with the camera's real timing (gaps
         // where it skipped frames included). Fall back to index / rate if it is missing or goes

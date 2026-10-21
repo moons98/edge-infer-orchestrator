@@ -44,7 +44,7 @@ struct Args {
     std::string source = "cam";
     int width = 1280, height = 720, fps = 0;  // 0 = source default (camera picks, files use their own)
     bool display = false, realtime = false, verbose = false, debug = false, perf = true, print_config = false;
-    std::string out, csv, trace, timing, stats;
+    std::string out, record, csv, trace, timing, stats;
     long max_frames = -1;
     AppConfig cfg;
 };
@@ -73,6 +73,8 @@ void usage() {
         "  --debug           start with the debug overlay (mesh, ROI, head axes, raw numbers)\n"
         "  --no-perf         start without the performance panel\n"
         "  --out FILE.avi    write overlay video\n"
+        "  --record F.mjpeg  save the webcam stream as received (no overlay, no re-encoding) with every\n"
+        "                    frame's timestamp in F.mjpeg.ts.csv; --source F.mjpeg replays it on that clock\n"
         "  --csv FILE.csv    per-frame log (EAR, eye state, head pose, gaze, attrib, judgement)\n"
         "  --trace FILE.json per-job timeline of every worker (open in ui.perfetto.dev)\n"
         "  --timing FILE.csv per-frame stage times: queue / pre / infer / post per model, judged, shown\n"
@@ -130,6 +132,7 @@ Args parse(int argc, char** argv) {
         else if (k == "--debug") a.debug = true;
         else if (k == "--no-perf") a.perf = false;
         else if (k == "--out") a.out = need(i);
+        else if (k == "--record") a.record = need(i);
         else if (k == "--csv") a.csv = need(i);
         else if (k == "--trace") a.trace = need(i);
         else if (k == "--timing") a.timing = need(i);
@@ -197,6 +200,10 @@ int main(int argc, char** argv) try {
     auto path = [&](const std::string& p) { return p.empty() || p[0] == '/' ? p : cfg.model_dir + "/" + p; };
 
     auto source = FrameSource::open(a.source, a.width, a.height, a.fps, cfg.camera);
+    if (!a.record.empty()) {
+        if (!source->record(a.record)) throw std::invalid_argument("--record needs a USB webcam source (--source usb)");
+        std::printf("recording raw stream: %s (+ .ts.csv)\n", a.record.c_str());
+    }
     // Files without --realtime run every frame to completion (same result on every run).
     const bool lockstep = !source->is_live() && !a.realtime;
     std::printf("source: %s (%d fps)\n", source->description().c_str(), source->fps());
@@ -494,6 +501,7 @@ int main(int argc, char** argv) try {
         std::printf("recorded %s (%ld frames skipped while encoding)\n", a.out.c_str(), skipped);
     }
     if (csv) std::fclose(csv);
+    if (!a.record.empty()) std::printf("raw recording %s: %ld frames\n", a.record.c_str(), cap.source().recorded());
     const double wall = now_s() - wall0;
     std::printf("done: %ld frames shown in %.1fs (%.1f fps), captured %ld (%.1f fps), dropped capture %ld pipeline %ld\n",
                 frames, wall, frames / wall, cap.captured(), cap.captured() / wall, cap.dropped(), pipe.dropped());

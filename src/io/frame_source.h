@@ -1,7 +1,10 @@
 #pragma once
 
+#include <cstdio>
+#include <fstream>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <opencv2/core.hpp>
 #include <opencv2/videoio.hpp>
@@ -17,6 +20,7 @@ namespace dms {
 //   usb[:/dev/videoN] UVC webcam via V4L2, MJPEG frames decoded here (default /dev/video2)
 //   gst:<pipeline>   any GStreamer pipeline ending in appsink
 //   *.jpg|*.png      still image, repeated at `fps`
+//   *.mjpeg          raw webcam recording (record()), replayed on its recorded timestamps
 //   anything else    video file
 // UVC webcam controls (usb source only). The C920 left on auto exposure / white balance /
 // continuous focus skipped 2-3 frames every 0.6 s (26.7 fps); with all of them fixed it held
@@ -33,6 +37,13 @@ class FrameSource {
 public:
     static std::unique_ptr<FrameSource> open(const std::string& spec, int width, int height, int fps,
                                              const CameraControls& controls = {});
+    ~FrameSource();
+
+    // Saves every frame read from now on exactly as the webcam sent it (MJPEG bytes, no
+    // re-encoding) to `path`, plus `path`.ts.csv with each frame's timestamp, so the recording
+    // replays on the same clock the live run judged with. USB webcam only; false otherwise.
+    bool record(const std::string& path);
+    long recorded() const { return rec_frames_; }
 
     bool read(cv::Mat& bgr, double& t);
     bool is_live() const { return live_; }
@@ -49,6 +60,14 @@ private:
     int fps_ = 30;
     long frame_idx_ = 0;
     double last_file_t_ = -1;  // video files: previous frame's timestamp
+    // *.mjpeg replay: the raw stream and its index (timestamp, byte range per frame)
+    struct RawFrame { double t; long offset, size; };
+    std::ifstream raw_in_;
+    std::vector<RawFrame> raw_index_;
+    // record(): raw stream + index being written
+    FILE* rec_ = nullptr;
+    FILE* rec_ts_ = nullptr;
+    long rec_offset_ = 0, rec_frames_ = 0;
     bool live_ = false;
     double t0_ = -1;
     std::string desc_;

@@ -93,7 +93,17 @@ parameters) live in [config/dms.yaml](config/dms.yaml), read at start. Flags ove
 per-model rates (`--det-hz`, `--bs-hz`, `--attr-hz`), `--realtime` to play files at their own frame rate,
 `--alarm-s` for the eyes-closed alarm.
 
-Test videos: record a clip on a phone and convert it to the camera's size and rate, so time-based
+Test videos from the demo webcam: `--record F.mjpeg` saves the stream exactly as the webcam sent
+it (no overlay, no re-encoding; ~11 MB/s at 720p) with each frame's timestamp in `F.mjpeg.ts.csv`.
+`--source F.mjpeg` replays it on those timestamps, so the judgement matches the live run (put
+recordings under `bringup/logs/` on the board: `board.sh` sync deletes other board-only files).
+
+```bash
+./build/dms --source usb --record bringup/logs/take1.mjpeg --csv bringup/logs/take1_live.csv
+./build/dms --source bringup/logs/take1.mjpeg --csv bringup/logs/take1_replay.csv
+```
+
+Or record a clip on a phone and convert it to the camera's size and rate, so time-based
 logic sees real durations:
 
 ```bash
