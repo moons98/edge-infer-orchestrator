@@ -227,7 +227,8 @@ constexpr std::array<int, 146> kBlendshapeSubset = {
 }  // namespace
 
 FaceBlendshapes::FaceBlendshapes(const std::string& path, Device dev)
-    : model_(std::make_unique<TfliteModel>(path, dev)) {}
+    : model_(std::make_unique<TfliteModel>(path, dev)),
+      normalize_(model_->inputs().at(0).name.find("normalized") != std::string::npos) {}
 
 Blendshapes FaceBlendshapes::run(const FaceMesh& mesh) {
     StageClock clk(times_);
@@ -237,6 +238,14 @@ Blendshapes FaceBlendshapes::run(const FaceMesh& mesh) {
     for (int i = 0; i < 146; ++i) {
         in.at<float>(i, 0) = mesh.pts[kBlendshapeSubset[i]].x;
         in.at<float>(i, 1) = mesh.pts[kBlendshapeSubset[i]].y;
+    }
+    if (normalize_) {
+        cv::Mat mean;
+        cv::reduce(in, mean, 0, cv::REDUCE_AVG);
+        in -= cv::repeat(mean, in.rows, 1);
+        double dist = 0;
+        for (int i = 0; i < in.rows; ++i) dist += std::hypot(in.at<float>(i, 0), in.at<float>(i, 1));
+        in /= std::max(1e-6, dist / in.rows);
     }
     model_->set_input_float(0, in);
     clk.infer_begin();

@@ -81,9 +81,15 @@ public:
     const StageTimes& times() const { return times_; }  // of the last run()
     TfliteModel& model() { return *model_; }
 
+    bool normalizes_input() const { return normalize_; }
+
 private:
     std::unique_ptr<TfliteModel> model_;
     StageTimes times_;
+    // The int8 NPU model (input "normalized_points") leaves out MediaPipe's first step, centring
+    // the points and dividing by their mean distance (int8 cannot hold 0..1280 pixel
+    // coordinates precisely), so it is done here on the CPU.
+    bool normalize_ = false;
 };
 
 // ---- face_attrib_net: glasses / mask / sunglasses (eye openness is unreliable) --------------------------------------

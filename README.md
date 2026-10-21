@@ -37,7 +37,7 @@ scripts/   board.sh         sync / build / run on the board; fetch_models.sh
 tools/     bench_devices.sh per-device latency (on the board), prep_video.py, ear_separation.py
            long_run.sh + long_run_report.py   stability run: temperatures, clocks, memory, latency per minute
            eval_alerts.py   score a run's CSV against hand labels (alert timing, missed / false alerts)
-config/    dms.yaml (defaults), all_cpu.yaml (placement comparison)
+config/    dms.yaml (defaults), all_cpu.yaml (placement comparison), npu_int8.yaml (int8 models, all on the NPU)
 models/    downloaded models (git-ignored)
 ```
 

@@ -152,6 +152,7 @@ std::string Pipeline::describe() const {
     line("landmark   ", cfg_.lm_dev, lm_w_, LM);
     line("blendshape ", cfg_.bs_dev, bs_w_, BS);
     line("face_attrib", cfg_.attr_dev, attr_w_, ATTR);
+    if (bs_ && bs_->normalizes_input()) o << "  blendshape  input points normalized on the CPU (int8 model)\n";
     o << "  pnp+gaze    -> CPU worker\n" << place_info_;
     o << "  mode: " << (cfg_.lockstep ? "lockstep (every frame, deterministic)" : "live (skip when busy)") << "\n";
     return o.str();

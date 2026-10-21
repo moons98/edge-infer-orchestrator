@@ -1,0 +1,24 @@
+%YAML:1.0
+---
+# Every model on the NPU (Hexagon HTP): the teammate's int8 MediaPipe v2 models
+# (models/quantized/, see its README) plus face_attrib. Only what differs from config/dms.yaml;
+# run as: ./build/dms --config config/npu_int8.yaml --source usb --http 8080
+models:
+  blazeface:
+    path: quantized/face_detector_w8a8.tflite
+    device: htp
+  landmark:
+    path: quantized/face_landmarks_detector_w8a8.tflite
+    device: htp
+  blendshape:
+    path: quantized/face_blendshapes_mixer_int8.tflite
+    device: htp
+tracking:
+  # The int8 presence output never goes below 0 (logit), i.e. a lost face reads exactly 0.5
+  # instead of near 0; with 0.5 tracking never let go and the crop shrank to nothing.
+  landmark_min_score: 0.55
+eyes:
+  # int8 eye contours sit a few px off: closed eyes read EAR ~0.18 (float ~0.12), open ~0.34.
+  # Picked on my_video (alerts within 0.13 s of the float run); check on the webcam.
+  ear_close: 0.21
+  ear_open: 0.26
