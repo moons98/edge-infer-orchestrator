@@ -20,4 +20,7 @@ std::string format_cpus(const std::vector<int>& cpus);
 // (the rest is still applied).
 std::string apply_to_this_thread(const Placement& p);
 
+// Names the calling thread (shown by top -H, ps -L, /proc/<pid>/task/*/comm; 15 chars max).
+void name_this_thread(const std::string& name);
+
 }  // namespace dms

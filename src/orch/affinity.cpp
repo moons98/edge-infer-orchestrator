@@ -1,5 +1,7 @@
 #include "orch/affinity.h"
 
+#include <pthread.h>
+
 #include <sched.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -42,6 +44,8 @@ std::string format_cpus(const std::vector<int>& cpus) {
     }
     return s.empty() ? "any" : s;
 }
+
+void name_this_thread(const std::string& name) { pthread_setname_np(pthread_self(), name.substr(0, 15).c_str()); }
 
 std::string apply_to_this_thread(const Placement& p) {
     std::string err;

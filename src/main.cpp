@@ -319,6 +319,7 @@ int main(int argc, char** argv) try {
     std::thread feeder;
     if (!lockstep)
         feeder = std::thread([&] {
+            name_this_thread("feeder");
             if (const std::string err = apply_to_this_thread(layout.feeder); !err.empty())
                 std::printf("feeder placement: %s\n", err.c_str());
             Frame f;

@@ -1,5 +1,7 @@
 #include "io/mjpeg_server.h"
 
+#include "orch/affinity.h"
+
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -114,6 +116,7 @@ long MjpegServer::skipped() const {
 }
 
 void MjpegServer::accept_loop() {
+    name_this_thread("http-accept");
     for (;;) {
         {
             std::lock_guard<std::mutex> lk(mu_);
@@ -172,6 +175,7 @@ void MjpegServer::handle(int fd) {
 }
 
 void MjpegServer::send_loop() {
+    name_this_thread("http-send");
     cv::Mat f;
     std::vector<uchar> jpg;
     const std::vector<int> params{cv::IMWRITE_JPEG_QUALITY, quality_};

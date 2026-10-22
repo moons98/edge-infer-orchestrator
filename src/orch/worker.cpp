@@ -1,5 +1,7 @@
 #include "orch/worker.h"
 
+#include "orch/affinity.h"
+
 #include <cstdio>
 #include <exception>
 #include <future>
@@ -63,6 +65,7 @@ void Worker::wait_idle() {
 }
 
 void Worker::loop() {
+    name_this_thread("w:" + name_);
     std::unique_lock<std::mutex> lk(mu_);
     for (;;) {
         cv_.wait(lk, [&] { return stop_ || !q_.empty(); });

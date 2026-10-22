@@ -23,6 +23,7 @@ void CaptureThread::stop() {
 }
 
 void CaptureThread::run() {
+    name_this_thread("capture");
     using clock = std::chrono::steady_clock;
     {
         std::lock_guard<std::mutex> lk(mu_);

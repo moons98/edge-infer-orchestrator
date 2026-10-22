@@ -1,5 +1,7 @@
 #include "io/recorder.h"
 
+#include "orch/affinity.h"
+
 #include <cstdio>
 
 namespace dms {
@@ -33,6 +35,7 @@ void Recorder::push(const cv::Mat& bgr) {
 }
 
 void Recorder::run() {
+    name_this_thread("recorder");
     cv::Mat f;
     for (;;) {
         {
