@@ -49,18 +49,21 @@ struct Args {
     int http_port = 0;  // 0 = off
     long max_frames = -1;
     AppConfig cfg;
+    std::vector<std::string> config_files;  // read, in order
 };
 
-constexpr const char* kDefaultConfig = "config/dms.yaml";
+constexpr const char* kDefaultConfigDir = "config";
 
 void usage() {
     std::puts(
         "usage: dms [options]\n"
         "  --source S        cam[:N] (MIPI) | usb[:/dev/videoN] (UVC) | gst:<pipeline> | video file | image (default cam)\n"
-        "  --config FILE     settings (default config/dms.yaml when it exists); --print-config shows the result\n"
+        "  --config-dir DIR  settings: DIR/camera.yaml, models.yaml, runtime.yaml, dms.yaml (default config;\n"
+        "                    \"\" = built-in defaults only); --print-config shows the result\n"
+        "  --models FILE     use FILE instead of DIR/models.yaml (experiments: config/experiments/*.yaml)\n"
         "  --set PATH=VALUE  override one setting, e.g. --set eyes/alarm_s=2.5 (repeatable)\n"
-        "  --models DIR      model root (models/dir)\n"
-        "  --det-model P     path under --models, also --lm-model --bs-model --attr-model\n"
+        "  --model-dir DIR   model root (models/dir)\n"
+        "  --det-model P     path under --model-dir, also --lm-model --bs-model --attr-model\n"
         "  --det-dev D       cpu|gpu|qnn_gpu|htp, also --lm-dev --bs-dev --attr-dev\n"
         "  --det-hz F        face detector re-check rate, also --bs-hz --attr-hz; 0 disables bs / attr\n"
         "  --alarm-s S       eyes-closed seconds before the drowsiness alarm (eyes/alarm_s)\n"
@@ -91,14 +94,22 @@ void usage() {
 
 Args parse(int argc, char** argv) {
     Args a;
-    // The config file first (wherever --config appears), then every flag on top of it.
-    std::string config = kDefaultConfig;
-    bool explicit_config = false;
-    for (int i = 1; i + 1 < argc; ++i)
-        if (std::string(argv[i]) == "--config") config = argv[i + 1], explicit_config = true;
-    if (!config.empty() && (explicit_config || std::ifstream(config).good())) {
-        for (const auto& w : load_config(config, a.cfg)) std::fprintf(stderr, "warning: %s\n", w.c_str());
-        std::printf("config: %s\n", config.c_str());
+    // The config files first (wherever --config-dir / --models appear), then every flag on top.
+    std::string dir = kDefaultConfigDir, models_file;
+    for (int i = 1; i + 1 < argc; ++i) {
+        if (std::string(argv[i]) == "--config-dir") dir = argv[i + 1];
+        if (std::string(argv[i]) == "--models") models_file = argv[i + 1];
+    }
+    for (const auto& file : config_files()) {
+        const bool chosen = file == "models" && !models_file.empty();
+        if (dir.empty() && !chosen) continue;
+        const std::string path = chosen ? models_file : dir + "/" + file + ".yaml";
+        if (!chosen && !std::ifstream(path).good()) {
+            std::fprintf(stderr, "warning: %s not found, built-in %s settings\n", path.c_str(), file.c_str());
+            continue;
+        }
+        for (const auto& w : load_config(path, file, a.cfg)) std::fprintf(stderr, "warning: %s\n", w.c_str());
+        a.config_files.push_back(path);
     }
 
     AppConfig& c = a.cfg;
@@ -109,10 +120,10 @@ Args parse(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         const std::string k = argv[i];
         if (k == "--source") a.source = need(i);
-        else if (k == "--config") need(i);  // already loaded
+        else if (k == "--config-dir" || k == "--models") need(i);  // already loaded
         else if (k == "--set") set_config_value(c, need(i));
         else if (k == "--print-config") a.print_config = true;
-        else if (k == "--models") c.model_dir = need(i);
+        else if (k == "--model-dir") c.model_dir = need(i);
         else if (k == "--det-model") c.blazeface.path = need(i);
         else if (k == "--lm-model") c.landmark.path = need(i);
         else if (k == "--bs-model") c.blendshape.path = need(i);
@@ -199,6 +210,17 @@ int main(int argc, char** argv) try {
     if (a.print_config) {
         std::fputs(dump_config(cfg).c_str(), stdout);
         return 0;
+    }
+    std::printf("config:");
+    for (const auto& f : a.config_files) std::printf(" %s", f.c_str());
+    std::printf("%s\n", a.config_files.empty() ? " built-in defaults" : "");
+    // What this run actually used, next to its results: run.csv -> run.config.yaml.
+    if (const std::string& out = !a.csv.empty() ? a.csv : a.stats; !out.empty()) {
+        const auto dot = out.find_last_of('.'), slash = out.find_last_of('/');
+        const std::string path = (dot != std::string::npos && (slash == std::string::npos || dot > slash) ? out.substr(0, dot) : out) +
+                                 ".config.yaml";
+        if (std::ofstream f(path); f) f << dump_config(cfg);
+        else std::fprintf(stderr, "warning: cannot write %s\n", path.c_str());
     }
     // Before any thread starts: the workers sleep between jobs, and unpinned they tend to wake
     // on the little cores (measured: landmark 4.5 ms on 4-7, 8.4 ms on 0-3, 7.5 ms unpinned).

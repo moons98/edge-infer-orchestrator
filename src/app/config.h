@@ -11,9 +11,14 @@
 
 namespace dms {
 
-// Everything that changes behaviour without a rebuild: model files and devices, rates, thread
-// placement, judgement thresholds, filter parameters. Precedence: built-in defaults below <
-// config file (YAML) < command line (--det-dev ..., --set path=value).
+// Everything that changes behaviour without a rebuild, in four files by role (config/):
+//   camera.yaml   what the demo site needs: exposure, gain, white balance, focus
+//   models.yaml   model files, devices, rates, and the thresholds tied to the landmark model
+//   runtime.yaml  threads, delegate cache, result ages, filters
+//   dms.yaml      judgement: presence, eyes, baseline, distraction, accessories, alerts
+// Every key belongs to exactly one file (a key in the wrong file is an error). Experiments swap
+// models.yaml for a file under config/experiments/ (--models). Precedence: built-in defaults
+// below < files < command line (--det-dev ..., --set path=value).
 struct ModelSpec {
     std::string path;    // relative to model_dir unless absolute
     std::string device;  // cpu | gpu | qnn_gpu | htp
@@ -43,19 +48,25 @@ struct AppConfig {
     double attrib_max_age_s = 1.5;  // face_attrib result age limit
 };
 
-// One settable value: its path in the file ("eyes/alarm_s") and where it lives.
+// One settable value: the file it belongs to ("dms"), its path there ("eyes/alarm_s"), and
+// where it lives.
+using ConfigRef = std::variant<double*, float*, int*, std::string*>;
 struct ConfigEntry {
+    std::string file;
     std::string path;
-    std::variant<double*, float*, int*, std::string*> ref;
+    ConfigRef ref;
 };
 std::vector<ConfigEntry> config_entries(AppConfig& c);
+const std::vector<std::string>& config_files();  // camera, models, runtime, dms
 
-// Reads `path` over `c` (keys missing from the file keep their value). Unknown keys are returned
-// as warnings, so a typo does not silently fall back to the default.
-std::vector<std::string> load_config(const std::string& path, AppConfig& c);
+// Reads `path`, the `file` part of the configuration ("camera", ...), over `c`; keys missing
+// from it keep their value. A key that belongs to another file throws; unknown keys are
+// returned as warnings, so a typo does not silently fall back to the default.
+std::vector<std::string> load_config(const std::string& path, const std::string& file, AppConfig& c);
 // "path=value" for one entry (the --set option).
 void set_config_value(AppConfig& c, const std::string& assignment);
-// The effective configuration as YAML, readable by load_config.
-std::string dump_config(AppConfig c);
+// The effective configuration as YAML: one file's part, or everything ("") with a comment line
+// before each file's keys.
+std::string dump_config(AppConfig c, const std::string& file = "");
 
 }  // namespace dms

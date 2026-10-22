@@ -1,0 +1,25 @@
+%YAML:1.0
+---
+# Models the demo runs: files (under dir), devices (cpu | gpu | qnn_gpu | htp), rates.
+# Experiments replace this whole file: --models config/experiments/<name>.yaml
+models:
+  dir: "models"
+  blazeface:
+    path: "face_detector.tflite"
+    device: "gpu"
+    hz: 5                  # re-check while tracking; runs at once whenever the face is lost
+  landmark:
+    path: "face_landmarks_detector.tflite"
+    device: "gpu"          # every frame while tracking
+    # Thresholds set by this model's output, so they live with it:
+    min_score: 0.5         # presence below this = tracking lost, find the face again
+    ear_close: 0.15        # EAR below = closed (float model: closed ~0.12, open ~0.31)
+    ear_open: 0.24         # EAR above = open again (hysteresis)
+  blendshape:
+    path: "face_blendshapes.tflite"
+    device: "cpu"
+    hz: 30
+  face_attrib:
+    path: "face_attrib_net_w8a8.tflite"
+    device: "htp"
+    hz: 2                  # accessories rarely change; the icon debounce is 1 s anyway

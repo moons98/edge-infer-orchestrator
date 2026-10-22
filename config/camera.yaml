@@ -1,0 +1,11 @@
+%YAML:1.0
+---
+# USB webcam controls (--source usb). Change these at the demo site; nothing else should need to.
+# Left on auto exposure / white balance / continuous focus, the C920 skipped 2-3 frames every
+# 0.6 s (26.7 fps); with all of them fixed it holds 30 fps.
+camera:
+  manual: 1                # 0 = leave the camera on its automatic settings (frames may skip)
+  exposure: 250            # 100 us units; the C920 rounds to its own steps (250 -> 156 = 15.6 ms)
+  gain: 64                 # 0..255; raise in a dark room, lower if the image is noisy
+  fixed_white_balance: 1
+  fixed_focus: 1           # continuous autofocus off, focus stays where it is

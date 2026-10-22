@@ -1,0 +1,25 @@
+%YAML:1.0
+---
+# Every model on the CPU (XNNPACK), to compare against the accelerators:
+#   ./build/dms --models config/experiments/all_cpu.yaml ...
+# Measured: landmark 9.2 ms (GPU 5.8), face_attrib w8a8 ~57 ms (NPU 2.2), 37 frames dropped.
+models:
+  dir: "models"
+  blazeface:
+    path: "face_detector.tflite"
+    device: "cpu"
+    hz: 5
+  landmark:
+    path: "face_landmarks_detector.tflite"
+    device: "cpu"
+    min_score: 0.5
+    ear_close: 0.15
+    ear_open: 0.24
+  blendshape:
+    path: "face_blendshapes.tflite"
+    device: "cpu"
+    hz: 30
+  face_attrib:
+    path: "face_attrib_net_w8a8.tflite"
+    device: "cpu"
+    hz: 2

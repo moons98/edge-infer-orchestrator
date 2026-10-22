@@ -37,7 +37,7 @@ scripts/   board.sh         sync / build / run on the board; fetch_models.sh
 tools/     bench_devices.sh per-device latency (on the board), prep_video.py, ear_separation.py
            long_run.sh + long_run_report.py   stability run: temperatures, clocks, memory, latency per minute
            eval_alerts.py   score a run's CSV against hand labels (alert timing, missed / false alerts)
-config/    dms.yaml (defaults), all_cpu.yaml (placement comparison), npu_int8.yaml (int8 models, all on the NPU)
+config/    camera.yaml, models.yaml, runtime.yaml, dms.yaml; experiments/ (other model placements)
 models/    downloaded models (git-ignored)
 ```
 
@@ -95,13 +95,24 @@ With `--display`: `d` toggles the debug overlay (mesh, ROI, head axes, raw numbe
 performance panel, `c` recalibrates the road baseline, `q` / Esc quits. `--out` records the same
 overlay on its own thread.
 
-Settings (model files and devices, rates, thread placement, thresholds, alarm times, filter
-parameters) live in [config/dms.yaml](config/dms.yaml), read at start. Flags override it, and
-`--set path=value` overrides any single key; `--print-config` shows what is in effect:
+Settings are read at start from four files in `config/`, split by who changes them:
+
+| File | What | Changed when |
+|---|---|---|
+| [camera.yaml](config/camera.yaml) | webcam exposure, gain, white balance, focus | at the demo site |
+| [models.yaml](config/models.yaml) | model files, devices, rates, thresholds tied to the landmark model (EAR, presence) | the model set changes |
+| [runtime.yaml](config/runtime.yaml) | thread placement, delegate cache, result ages, filters | rarely |
+| [dms.yaml](config/dms.yaml) | judgement: presence, eyes, baseline, distraction, accessories, alerts | tuning the logic |
+
+Each key belongs to one file (a key in the wrong file stops the program with a message).
+Experiments swap the models file for one under [config/experiments/](config/experiments/)
+(all on the CPU, all int8 on the NPU, mixed). Flags override the files, `--set path=value`
+overrides any single key, and `--print-config` shows what is in effect. With `--csv` or
+`--stats`, the settings a run used are saved next to it (`run.csv` -> `run.config.yaml`).
 
 ```bash
-./build/dms --config config/all_cpu.yaml --source media/clip.avi --realtime   # every model on the CPU
-./build/dms --set eyes/alarm_s=2.5 --set distraction/alarm_s=4 --source usb --display
+./build/dms --models config/experiments/npu_int8.yaml --source media/clip.avi --realtime
+./build/dms --set camera/exposure=400 --set eyes/alarm_s=2.5 --source usb --http 8080
 ```
 
 `./build/dms --help` lists every option: model paths and devices (`--det-dev gpu`, `--attr-dev htp`, ...),

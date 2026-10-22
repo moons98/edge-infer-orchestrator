@@ -1,84 +1,41 @@
 %YAML:1.0
 ---
-# DMS settings, read at start (./build/dms --config FILE; this file is the default).
-# Missing keys keep the built-in value; unknown keys are reported. Command-line flags win over
-# this file, and --set path=value overrides any single key (e.g. --set eyes/alarm_s=2.5).
-# Regenerate with: ./build/dms --config '' --print-config > config/dms.yaml
-models:
-  dir: "models"
-  blazeface:
-    path: "face_detector.tflite"
-    device: "gpu"
-    hz: 5
-  landmark:
-    path: "face_landmarks_detector.tflite"
-    device: "gpu"
-  blendshape:
-    path: "face_blendshapes.tflite"
-    device: "cpu"
-    hz: 30
-  face_attrib:
-    path: "face_attrib_net_w8a8.tflite"
-    device: "htp"
-    hz: 2
-camera:
-  manual: 1
-  exposure: 250
-  gain: 64
-  fixed_white_balance: 1
-  fixed_focus: 1
-threads:
-  layout: "big"
-  realtime_priority: 1
-  cache_dir: "cache"
-tracking:
-  landmark_min_score: 0.5
-  mesh_hold_s: 0.3
-  face_max_age_s: 0.2
-  attrib_max_age_s: 1.5
+# Judgement: when the driver counts as present, drowsy, distracted, and what is worn.
+# (The EAR thresholds are in models.yaml: they depend on the landmark model.)
 presence:
-  on_s: 3
-  off_s: 3
+  on_s: 3                  # face seen this long -> PRESENT
+  off_s: 3                 # face missing this long -> ABSENT
 eyes:
-  ear_close: 0.15
-  ear_open: 0.24
-  debounce_s: 0.2
-  grace_s: 0.5
-  alarm_s: 3
+  debounce_s: 0.2          # a new open / closed state must hold this long (filters blinks)
+  grace_s: 0.5             # missing EAR shorter than this keeps the state; longer -> UNKNOWN
+  alarm_s: 3               # closed this long -> DROWSY (Euro NCAP)
   perclos_window_s: 60
-  blink_max_s: 0.5
-  microsleep_min_s: 1
-  head_down_deg: 15
-eye_select:
-  near_enter_deg: 25
+  blink_max_s: 0.5         # closures shorter than this are blinks
+  microsleep_min_s: 1      # 1 s .. alarm_s = microsleep
+  head_down_deg: 15        # head pitched down this far from the baseline: eyes not judged
+eye_select:                # which eyes to trust by head yaw (enter / exit = hysteresis)
+  near_enter_deg: 25       # nearer eye only
   near_exit_deg: 18
-  none_enter_deg: 42
+  none_enter_deg: 42       # neither eye (gaze = head direction)
   none_exit_deg: 36
-  hold_s: 0.15
-baseline:
-  calib_s: 3
-  max_head_spread_deg: 5
-  max_gap_s: 0.5
+  hold_s: 0.15             # a new choice must hold this long
+baseline:                  # straight-ahead direction, taken at start and on key c
+  calib_s: 3               # head still for this long
+  max_head_spread_deg: 5   # "still" = 90% of samples within this of the median
+  max_gap_s: 0.5           # face lost longer than this starts over
 distraction:
-  alarm_s: 3.5
-  grace_s: 0.5
-  road_yaw_deg: 20
+  alarm_s: 3.5             # off the road this long -> DISTRACTED (Euro NCAP 3-4 s)
+  grace_s: 0.5             # no gaze longer than this while present = AWAY
+  road_yaw_deg: 20         # road zone around the baseline
   road_pitch_deg: 15
-  road_yaw_back_deg: 16
+  road_yaw_back_deg: 16    # coming back in needs the smaller box
   road_pitch_back_deg: 12
 accessories:
-  on: 0.7
-  off: 0.4
-  hold_s: 1
-  max_yaw_deg: 25
+  on: 0.7                  # face_attrib probability above -> worn
+  off: 0.4                 # below -> not worn
+  hold_s: 1                # must hold this long before the icon changes
+  max_yaw_deg: 25          # face_attrib only trusted on a face this close to the baseline
   max_pitch_deg: 15
 alerts:
-  min_on_s: 1
-  clear_s: 0.5
-filters:
-  head:
-    min_cutoff: 0.5
-    beta: 0.03
-  gaze:
-    min_cutoff: 0.5
-    beta: 0.01
+  min_on_s: 1              # an alert stays at least this long
+  clear_s: 0.5             # and clears once its condition is gone this long
