@@ -281,6 +281,55 @@ FaceAttrib FaceAttribNet::run(const cv::Mat& rgb, const Roi& face_roi) {
     return a;
 }
 
+// ---- AdasGazeNet --------------------------------------------------------------
+
+AdasGazeNet::AdasGazeNet(const std::string& path, Device dev) : model_(std::make_unique<TfliteModel>(path, dev)) {
+    // Inputs by name: the converted model keeps "left_eye_image" / "right_eye_image" /
+    // "head_pose_angles..." inside its tensor names, but not their order.
+    const auto& in = model_->inputs();
+    for (size_t i = 0; i < in.size(); ++i) {
+        const std::string& n = in[i].name;
+        if (n.find("left_eye") != std::string::npos) in_left_ = static_cast<int>(i);
+        else if (n.find("right_eye") != std::string::npos) in_right_ = static_cast<int>(i);
+        else if (n.find("head_pose") != std::string::npos) in_pose_ = static_cast<int>(i);
+    }
+    if (in_left_ < 0 || in_right_ < 0 || in_pose_ < 0) throw std::runtime_error("unexpected inputs in " + path);
+}
+
+AdasGaze AdasGazeNet::run(const cv::Mat& rgb, const FaceMesh& mesh, float head_yaw, float head_pitch, float head_roll) {
+    StageClock clk(times_);
+    // OMZ "left eye" = the subject's left = image-right eye (corners 362 / 263).
+    auto eye = [&](int a, int b) {
+        const cv::Point2f p0 = mesh.pts[a], p1 = mesh.pts[b], c = (p0 + p1) * 0.5f;
+        const double size = 1.8 * dist(p0, p1);
+        cv::Mat m = cv::getRotationMatrix2D(c, head_roll, 60.0 / std::max(size, 1.0));
+        m.at<double>(0, 2) += 30.0 - c.x;
+        m.at<double>(1, 2) += 30.0 - c.y;
+        cv::Mat crop, bgr, f;
+        cv::warpAffine(rgb, crop, m, cv::Size(60, 60), cv::INTER_LINEAR, cv::BORDER_REPLICATE);
+        cv::cvtColor(crop, bgr, cv::COLOR_RGB2BGR);
+        bgr.convertTo(f, CV_32FC3);
+        return f;
+    };
+    model_->set_input_float(in_left_, eye(362, 263));
+    model_->set_input_float(in_right_, eye(33, 133));
+    model_->set_input_float(in_pose_, cv::Mat(1, 3, CV_32F, std::array<float, 3>{head_yaw, head_pitch, 0.f}.data()).clone());
+    clk.infer_begin();
+    model_->invoke();
+    clk.infer_end();
+
+    const auto v = model_->output_float(0);
+    const float n = std::max(1e-6f, std::sqrt(v.at(0) * v.at(0) + v.at(1) * v.at(1) + v.at(2) * v.at(2)));
+    // Undo the roll alignment, then the demo's angles (gazeVectorToGazeAngles).
+    const float cs = std::cos(head_roll * static_cast<float>(M_PI) / 180), sn = std::sin(head_roll * static_cast<float>(M_PI) / 180);
+    const float x = (v[0] * cs + v[1] * sn) / n, y = (-v[0] * sn + v[1] * cs) / n, z = v[2] / n;
+    AdasGaze g;
+    g.yaw = static_cast<float>((M_PI / 2 + std::atan2(z, x)) * 180 / M_PI);
+    g.pitch = static_cast<float>((M_PI / 2 - std::acos(std::clamp(y, -1.f, 1.f))) * 180 / M_PI);
+    g.origin = (mesh.pts[133] + mesh.pts[362]) * 0.5f;
+    return g;
+}
+
 // ---- measures -----------------------------------------------------------------
 
 std::array<float, 2> eye_aspect_ratio(const FaceMesh& mesh) {

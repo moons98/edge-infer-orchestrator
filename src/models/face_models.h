@@ -111,6 +111,32 @@ private:
     StageTimes times_;
 };
 
+// ---- OpenVINO gaze-estimation-adas-0002: gaze from both eye crops + head pose ---------------
+// PINTO's ONNX of the Open Model Zoo model, converted to TFLite (scripts/fetch_models.sh). Inputs:
+// two 60x60 BGR eye crops (0..255; the model normalizes) and head yaw / pitch / roll in degrees;
+// output an unnormalized 3-D gaze vector. Crops and angles follow the OMZ gaze_estimation_demo:
+// square box 1.8x the eye-corner distance, rotated to undo the head roll (roll input 0, vector
+// rotated back). The head pose is our PnP pose as is (yaw / pitch signs checked on my_video:
+// flipping either one turns the output against the head).
+struct AdasGaze {
+    float yaw = 0.f, pitch = 0.f;  // deg, camera frame: yaw + = image right, pitch + = up (as FusedGaze)
+    cv::Point2f origin, dir2d;     // drawing: from between the eyes, image-plane direction
+};
+
+class AdasGazeNet {
+public:
+    AdasGazeNet(const std::string& path, Device dev);
+    // head_*: PnP head pose (HeadPose), unfiltered.
+    AdasGaze run(const cv::Mat& rgb, const FaceMesh& mesh, float head_yaw, float head_pitch, float head_roll);
+    const StageTimes& times() const { return times_; }  // of the last run()
+    TfliteModel& model() { return *model_; }
+
+private:
+    std::unique_ptr<TfliteModel> model_;
+    int in_left_ = -1, in_right_ = -1, in_pose_ = -1;
+    StageTimes times_;
+};
+
 // ---- landmark-derived measures -----------------------------------------------
 // Eye aspect ratio for the image-left eye (person's right) and image-right eye.
 std::array<float, 2> eye_aspect_ratio(const FaceMesh& mesh);

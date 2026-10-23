@@ -64,9 +64,9 @@ void usage() {
         "  --models FILE     use FILE instead of DIR/models.yaml (experiments: config/experiments/*.yaml)\n"
         "  --set PATH=VALUE  override one setting, e.g. --set eyes/alarm_s=2.5 (repeatable)\n"
         "  --model-dir DIR   model root (models/dir)\n"
-        "  --det-model P     path under --model-dir, also --lm-model --bs-model --attr-model\n"
-        "  --det-dev D       cpu|gpu|qnn_gpu|htp, also --lm-dev --bs-dev --attr-dev\n"
-        "  --det-hz F        face detector re-check rate, also --bs-hz --attr-hz; 0 disables bs / attr\n"
+        "  --det-model P     path under --model-dir, also --lm-model --bs-model --attr-model --adas-model\n"
+        "  --det-dev D       cpu|gpu|qnn_gpu|htp, also --lm-dev --bs-dev --attr-dev --adas-dev\n"
+        "  --det-hz F        face detector re-check rate, also --bs-hz --attr-hz --adas-hz; 0 disables bs / attr / adas\n"
         "  --alarm-s S       eyes-closed seconds before the drowsiness alarm (eyes/alarm_s)\n"
         "  --distract-s S    off-road seconds before the distraction alarm (distraction/alarm_s, Euro NCAP 3-4)\n"
         "  --layout L        thread placement: big (every thread on cores 4-7) | none\n"
@@ -129,13 +129,16 @@ Args parse(int argc, char** argv) {
         else if (k == "--lm-model") c.landmark.path = need(i);
         else if (k == "--bs-model") c.blendshape.path = need(i);
         else if (k == "--attr-model") c.face_attrib.path = need(i);
+        else if (k == "--adas-model") c.adas_gaze.path = need(i);
         else if (k == "--det-dev") c.blazeface.device = need(i);
         else if (k == "--lm-dev") c.landmark.device = need(i);
         else if (k == "--bs-dev") c.blendshape.device = need(i);
         else if (k == "--attr-dev") c.face_attrib.device = need(i);
+        else if (k == "--adas-dev") c.adas_gaze.device = need(i);
         else if (k == "--det-hz") c.blazeface.hz = std::stod(need(i));
         else if (k == "--bs-hz") c.blendshape.hz = std::stod(need(i));
         else if (k == "--attr-hz") c.face_attrib.hz = std::stod(need(i));
+        else if (k == "--adas-hz") c.adas_gaze.hz = std::stod(need(i));
         else if (k == "--alarm-s") c.dms.eyes.alarm_s = std::stod(need(i));
         else if (k == "--distract-s") c.dms.distraction.alarm_s = std::stod(need(i));
         else if (k == "--layout") c.layout = need(i);
@@ -243,13 +246,22 @@ int main(int argc, char** argv) try {
     pc.lm_model = path(cfg.landmark.path);
     pc.bs_model = cfg.blendshape.hz > 0 ? path(cfg.blendshape.path) : "";
     pc.attr_model = cfg.face_attrib.hz > 0 ? path(cfg.face_attrib.path) : "";
+    pc.adas_model = cfg.adas_gaze.hz > 0 ? path(cfg.adas_gaze.path) : "";
     pc.det_dev = device_from_string(cfg.blazeface.device);
     pc.lm_dev = device_from_string(cfg.landmark.device);
     pc.bs_dev = device_from_string(cfg.blendshape.device);
     pc.attr_dev = device_from_string(cfg.face_attrib.device);
+    pc.adas_dev = device_from_string(cfg.adas_gaze.device);
     pc.det_hz = cfg.blazeface.hz;
     pc.bs_hz = cfg.blendshape.hz;
     pc.attr_hz = cfg.face_attrib.hz;
+    pc.adas_hz = cfg.adas_gaze.hz;
+    if (cfg.gaze_source == "adas") {
+        if (pc.adas_model.empty()) throw std::invalid_argument("models/gaze_source adas needs models/adas_gaze/hz > 0");
+        pc.gaze_source = PipelineConfig::GazeSource::ADAS;
+    } else if (cfg.gaze_source != "blendshape") {
+        throw std::invalid_argument("models/gaze_source must be blendshape or adas, not " + cfg.gaze_source);
+    }
     pc.landmark_min_score = cfg.landmark_min_score;
     pc.mesh_hold_s = cfg.mesh_hold_s;
     pc.eye_select = cfg.eye_select;
@@ -296,7 +308,9 @@ int main(int argc, char** argv) try {
                           "bs_look_in_l,bs_look_in_r,bs_look_out_l,bs_look_out_r,head_yaw,head_pitch,head_roll,"
                           "gaze_yaw,gaze_pitch,gaze_eye,glasses,sunglasses,mask,seq,mesh_seq,face_seq,attr_seq,"
                           "present,calibrated,zone,off_road_s,distract_alarm,alert,glasses_on,sunglasses_on,mask_on,"
-                          "blinks,microsleeps,eye_note,head_yaw_raw,head_pitch_raw,gaze_yaw_raw,gaze_pitch_raw\n");
+                          "blinks,microsleeps,eye_note,head_yaw_raw,head_pitch_raw,gaze_yaw_raw,gaze_pitch_raw,"
+                          "adas_yaw,adas_pitch,adas_yaw_raw,adas_pitch_raw,adas_seq,"
+                          "bs_gaze_yaw,bs_gaze_pitch,bs_gaze_yaw_raw,bs_gaze_pitch_raw\n");
     }
     // Per-frame stage times (ms after the frame was ready, unless noted): enough to follow any
     // frame from decode to display. Model columns are empty when that model did not run on it.
@@ -306,7 +320,7 @@ int main(int argc, char** argv) try {
         timing = std::fopen(a.timing.c_str(), "w");
         if (!timing) throw std::runtime_error("cannot write " + a.timing);
         std::fprintf(timing, "seq,t,decode,rgb,track_posted,track_start,track_queue,det_pre,det_infer,det_post,lm_pre,lm_infer,lm_post,track_done,"
-                             "face_seq,face_queue,bs_pre,bs_infer,bs_post,pnp_gaze,face_done,"
+                             "face_seq,face_queue,bs_pre,bs_infer,bs_post,pnp_gaze,adas_pre,adas_infer,adas_post,face_done,"
                              "attr_seq,attr_queue,attr_pre,attr_infer,attr_post,attr_done,main_recv,inputs,judge,judged,shown\n");
     }
     // End to end, from the frame being ready (decoded): landmarks published, judgement made, shown.
@@ -438,8 +452,18 @@ int main(int argc, char** argv) try {
                          eyes.microsleeps(), to_string(dms.eye_note()));
             if (face.pose) std::fprintf(csv, "%.2f,%.2f,", face.raw_head_yaw, face.raw_head_pitch);
             else std::fprintf(csv, ",,");
-            if (face.gaze) std::fprintf(csv, "%.2f,%.2f\n", face.raw_gaze_yaw, face.raw_gaze_pitch);
-            else std::fprintf(csv, ",\n");
+            if (face.gaze) std::fprintf(csv, "%.2f,%.2f,", face.raw_gaze_yaw, face.raw_gaze_pitch);
+            else std::fprintf(csv, ",,");
+            // Second gaze (eye images); held between its runs, adas_seq = the frame it came from.
+            if (face.adas)
+                std::fprintf(csv, "%.2f,%.2f,%.2f,%.2f,%ld,", face.adas->yaw, face.adas->pitch, face.raw_adas_yaw,
+                             face.raw_adas_pitch, face.adas_seq);
+            else std::fprintf(csv, ",,,,,");
+            // gaze_* above is the judged one (models/gaze_source); the blendshape one is always here.
+            if (face.bs_gaze)
+                std::fprintf(csv, "%.2f,%.2f,%.2f,%.2f\n", face.bs_gaze->yaw, face.bs_gaze->pitch, face.raw_bs_gaze_yaw,
+                             face.raw_bs_gaze_pitch);
+            else std::fprintf(csv, ",,,\n");
         }
 
         const double wall = now_s();
@@ -466,6 +490,8 @@ int main(int argc, char** argv) try {
             v.blend = face.blend;
             v.pose = face.pose;
             v.gaze = face.gaze;
+            v.adas = face.adas;
+            v.bs_gaze = face.bs_gaze;
             v.dms = &dms;
             v.stats = &stats;
             {
@@ -521,9 +547,11 @@ int main(int argc, char** argv) try {
             if (fs && fs->seq == r.frame.seq) {
                 std::fprintf(timing, "%ld,%.3f,", fs->seq, face.job.queue_ms());
                 stage(face.bs_times);
-                std::fprintf(timing, "%.3f,%.3f,", face.pnp_gaze_ms, ms(face.job.done));
+                std::fprintf(timing, "%.3f,", face.pnp_gaze_ms);
+                stage(face.adas_times);
+                std::fprintf(timing, "%.3f,", ms(face.job.done));
             } else {
-                std::fprintf(timing, ",,,,,,,");
+                std::fprintf(timing, ",,,,,,,,,,");
             }
             if (at && at->seq == r.frame.seq) {
                 const auto& ar = at->value;

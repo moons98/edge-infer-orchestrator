@@ -20,6 +20,10 @@ models:
     device: "cpu"
     hz: 30
   face_attrib:
-    path: "face_attrib_net_w8a8.tflite"
+    path: "quantized/face_attrib_net_w8a8.tflite"
     device: "cpu"
     hz: 2
+  adas_gaze:
+    path: "gaze_estimation_adas_0002_float32.tflite"
+    device: "cpu"
+    hz: 30

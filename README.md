@@ -6,13 +6,17 @@ eye state, head pose and gaze, and drawn on the camera image with alerts.
 
 | Model | Source | Device | Rate | Used for |
 |---|---|---|---|---|
-| BlazeFace short-range | MediaPipe Face Landmarker v2 | GPU | 5 Hz, or right away when tracking is lost | finding the face |
+| BlazeFace short-range (int8) | MediaPipe Face Landmarker v2, quantized by the team | HTP | 5 Hz, or right away when tracking is lost | finding the face |
 | Face landmarks (478 points) | MediaPipe Face Landmarker v2 | GPU | every frame while tracking | EAR (eye closure), head pose, next frame's crop |
-| Face blendshapes (52) | MediaPipe Face Landmarker v2 | CPU | 30 Hz | eyeLook → gaze |
-| face_attrib_net w8a8 | Qualcomm AI Hub Models | HTP | 10 Hz | glasses / sunglasses / mask |
+| Face blendshapes (52, int8) | MediaPipe Face Landmarker v2, quantized by the team | HTP | 30 Hz | eyeLook → gaze |
+| face_attrib_net w8a8 | Qualcomm AI Hub Models | HTP | 2 Hz | glasses / sunglasses / mask |
+| gaze-estimation-adas-0002 | OpenVINO Open Model Zoo (PINTO's ONNX → TFLite) | GPU | 30 Hz | second gaze estimate from the eye images (`models/gaze_source: adas` to judge on it) |
 
 Head pose comes from fitting MediaPipe's canonical 3D face to the landmarks (`cv::solvePnP`);
-gaze is head pose plus the eye-in-head direction from the blendshape eyeLook coefficients.
+gaze is head pose plus the eye-in-head direction from the blendshape eyeLook coefficients. The adas
+model gives a second gaze from both eye crops and the head pose. `models/gaze_source` picks the one
+the judgement uses (blendshape by default); both are in the CSV (`bs_gaze_*`, `adas_*`) and drawn
+with the debug overlay (purple, blue).
 
 ## Layout
 
@@ -107,7 +111,8 @@ Settings are read at start from four files in `config/`, split by who changes th
 
 Each key belongs to one file (a key in the wrong file stops the program with a message).
 Experiments swap the models file for one under [config/experiments/](config/experiments/)
-(all on the CPU, all int8 on the NPU, mixed). Flags override the files, `--set path=value`
+(all float as before the NPU models, all on the CPU, all int8 on the NPU, mixed = the default
+without the adas gaze). Flags override the files, `--set path=value`
 overrides any single key, and `--print-config` shows what is in effect. With `--csv` or
 `--stats`, the settings a run used are saved next to it (`run.csv` -> `run.config.yaml`).
 
@@ -117,7 +122,7 @@ overrides any single key, and `--print-config` shows what is in effect. With `--
 ```
 
 `./build/dms --help` lists every option: model paths and devices (`--det-dev gpu`, `--attr-dev htp`, ...),
-per-model rates (`--det-hz`, `--bs-hz`, `--attr-hz`), `--realtime` to play files at their own frame rate,
+per-model rates (`--det-hz`, `--bs-hz`, `--attr-hz`, `--adas-hz`), `--realtime` to play files at their own frame rate,
 `--alarm-s` for the eyes-closed alarm.
 
 Test videos from the demo webcam: `--record F.mjpeg` saves the stream exactly as the webcam sent

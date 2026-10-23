@@ -30,7 +30,12 @@ struct AppConfig {
     ModelSpec blazeface{"face_detector.tflite", "gpu", 5};
     ModelSpec landmark{"face_landmarks_detector.tflite", "gpu", 0};
     ModelSpec blendshape{"face_blendshapes.tflite", "cpu", 30};
-    ModelSpec face_attrib{"face_attrib_net_w8a8.tflite", "htp", 2};  // accessories rarely change
+    ModelSpec face_attrib{"quantized/face_attrib_net_w8a8.tflite", "htp", 2};  // accessories rarely change
+    // Gaze from the eye crops. Float on the GPU: the int8 NPU file loses ~4.6 deg pitch (median)
+    // and int16 activations do not run on v68.
+    ModelSpec adas_gaze{"gaze_estimation_adas_0002_float32.tflite", "gpu", 30};
+    // Gaze the judgement uses: blendshape (eyeLook + head pose) | adas (needs adas_gaze on).
+    std::string gaze_source = "blendshape";
 
     CameraControls camera;       // usb webcam: fixed exposure / gain / white balance / focus
 

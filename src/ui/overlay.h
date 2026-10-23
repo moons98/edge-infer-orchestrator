@@ -25,6 +25,9 @@ struct FrameView {
     std::optional<Blendshapes> blend;
     std::optional<HeadPose> pose;
     std::optional<FusedGaze> gaze;
+    // Both gaze estimates, drawn in debug only (blue adas, purple blendshape); `gaze` is the judged one.
+    std::optional<AdasGaze> adas;
+    std::optional<FusedGaze> bs_gaze;
     const DmsMonitor* dms = nullptr;
     const std::vector<ModelStat>* stats = nullptr;
 
@@ -34,7 +37,7 @@ struct FrameView {
     long face_missed = 0;  // frames judged without their head pose / gaze (CPU stage late)
 
     // What to draw. Demo: state panel, accessory icons, alert banner, face box, gaze arrow.
-    // Debug adds the mesh, ROI, head-pose axes and raw numbers.
+    // Debug adds the mesh, ROI, head-pose axes, both gaze estimates and raw numbers.
     bool debug = false;
     bool perf = true;
 };

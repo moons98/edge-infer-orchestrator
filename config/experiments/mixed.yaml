@@ -21,6 +21,10 @@ models:
     device: "htp"
     hz: 30
   face_attrib:
-    path: "face_attrib_net_w8a8.tflite"
+    path: "quantized/face_attrib_net_w8a8.tflite"
     device: "htp"
     hz: 2
+  adas_gaze:
+    path: "gaze_estimation_adas_0002_float32.tflite"
+    device: "gpu"
+    hz: 0                  # off: the default models.yaml minus the adas gaze

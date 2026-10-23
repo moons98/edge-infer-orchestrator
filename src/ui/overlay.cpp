@@ -251,6 +251,14 @@ void debug_numbers(cv::Mat& img, const FrameView& v) {
                       eye_names[v.gaze->eye_used + 1]);
         line(buf, kOrange);
     }
+    if (v.adas) {
+        std::snprintf(buf, sizeof(buf), "  adas        yaw %+5.1f pitch %+5.1f", v.adas->yaw, v.adas->pitch);
+        line(buf, cv::Scalar(255, 90, 0));
+    }
+    if (v.bs_gaze) {
+        std::snprintf(buf, sizeof(buf), "  blendshape  yaw %+5.1f pitch %+5.1f", v.bs_gaze->yaw, v.bs_gaze->pitch);
+        line(buf, cv::Scalar(220, 60, 220));
+    }
     if (v.dms && v.dms->gaze_rel()) {
         std::snprintf(buf, sizeof(buf), "gaze vs baseline  %+5.1f %+5.1f", v.dms->gaze_rel()->yaw, v.dms->gaze_rel()->pitch);
         line(buf, kOrange);
@@ -304,6 +312,15 @@ void draw_overlay(cv::Mat& img, const FrameView& v) {
     if (v.gaze && (!v.dms || v.dms->show_gaze())) {
         const cv::Point2f d = v.gaze->dir2d * 200.f;
         cv::arrowedLine(img, v.gaze->origin, v.gaze->origin + d, kOrange, 4, cv::LINE_AA, 0, 0.2);
+    }
+    // Both estimates, for comparing them (the orange arrow above is whichever one is judged).
+    if (v.debug && (!v.dms || v.dms->show_gaze())) {
+        if (v.adas)
+            cv::arrowedLine(img, v.adas->origin, v.adas->origin + v.adas->dir2d * 200.f, cv::Scalar(255, 90, 0), 2,
+                            cv::LINE_AA, 0, 0.2);
+        if (v.bs_gaze)
+            cv::arrowedLine(img, v.bs_gaze->origin, v.bs_gaze->origin + v.bs_gaze->dir2d * 200.f, cv::Scalar(220, 60, 220), 2,
+                            cv::LINE_AA, 0, 0.2);
     }
 
     if (v.dms) {

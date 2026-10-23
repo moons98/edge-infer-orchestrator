@@ -40,6 +40,8 @@ std::vector<ConfigEntry> config_entries(AppConfig& c) {
     add("models/landmark/ear_open", &c.dms.eyes.ear_open);
     model("blendshape", c.blendshape);
     model("face_attrib", c.face_attrib);
+    model("adas_gaze", c.adas_gaze);
+    add("models/gaze_source", &c.gaze_source);
 
     file = "runtime";
     add("threads/layout", &c.layout);

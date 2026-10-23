@@ -2,11 +2,13 @@
 ---
 # Models the demo runs: files (under dir), devices (cpu | gpu | qnn_gpu | htp), rates.
 # Experiments replace this whole file: --models config/experiments/<name>.yaml
+# Default: the float landmark and the adas gaze on the GPU (int8 costs both accuracy), the int8
+# detector / blendshapes and face_attrib on the NPU. All-float placement: experiments/float.yaml.
 models:
   dir: "models"
   blazeface:
-    path: "face_detector.tflite"
-    device: "gpu"
+    path: "quantized/face_detector_w8a8.tflite"
+    device: "htp"
     hz: 5                  # re-check while tracking; runs at once whenever the face is lost
   landmark:
     path: "face_landmarks_detector.tflite"
@@ -16,10 +18,14 @@ models:
     ear_close: 0.15        # EAR below = closed (float model: closed ~0.12, open ~0.31)
     ear_open: 0.24         # EAR above = open again (hysteresis)
   blendshape:
-    path: "face_blendshapes.tflite"
-    device: "cpu"
+    path: "quantized/face_blendshapes_mixer_int8.tflite"   # points normalized on the CPU
+    device: "htp"
     hz: 30
   face_attrib:
-    path: "face_attrib_net_w8a8.tflite"
+    path: "quantized/face_attrib_net_w8a8.tflite"
     device: "htp"
     hz: 2                  # accessories rarely change; the icon debounce is 1 s anyway
+  adas_gaze:
+    path: "gaze_estimation_adas_0002_float32.tflite"
+    device: "gpu"          # float: the int8 file loses ~4.6 deg pitch on the NPU
+    hz: 30                 # recorded next to the blendshape gaze; judgement does not use it yet

@@ -22,9 +22,13 @@
 namespace dms {
 
 struct PipelineConfig {
-    std::string det_model, lm_model, bs_model, attr_model;  // full paths; empty bs/attr = off
-    Device det_dev = Device::GPU, lm_dev = Device::GPU, bs_dev = Device::CPU, attr_dev = Device::HTP;
-    double det_hz = 5, bs_hz = 30, attr_hz = 10;
+    std::string det_model, lm_model, bs_model, attr_model, adas_model;  // full paths; empty bs/attr/adas = off
+    Device det_dev = Device::GPU, lm_dev = Device::GPU, bs_dev = Device::CPU, attr_dev = Device::HTP, adas_dev = Device::GPU;
+    double det_hz = 5, bs_hz = 30, attr_hz = 10, adas_hz = 30;
+    // Which gaze the judgement gets (FaceState::gaze). ADAS: the adas gaze of this mesh; none when
+    // it did not run on it (no switching between the two, their offsets differ), the blendshape
+    // head-only gaze when the head is turned too far for the eyes (EyeUse::NONE).
+    enum class GazeSource { BLENDSHAPE, ADAS } gaze_source = GazeSource::BLENDSHAPE;
     double lm_hz = 30;  // nominal (= source fps), only for the stats panel
     // true : every submitted frame runs to completion before submit() returns (files: same
     //        result on every run). Devices still overlap inside a frame.
@@ -68,12 +72,19 @@ struct FaceState {
     std::optional<Blendshapes> blend;  // held between blendshape runs
     long blend_seq = -1;               // frame the blendshapes came from (gaze only when = this mesh's)
     std::optional<HeadPose> pose;
-    std::optional<FusedGaze> gaze;
+    std::optional<FusedGaze> gaze;     // the one judged on (PipelineConfig::gaze_source)
+    std::optional<FusedGaze> bs_gaze;  // blendshape eyeLook + head pose, filtered
+    float raw_bs_gaze_yaw = 0, raw_bs_gaze_pitch = 0;
     EyeUse eye_use = EyeUse::BOTH;  // which eyes this frame's head yaw allows (EAR and eyeLook)
     float raw_head_yaw = 0, raw_head_pitch = 0, raw_gaze_yaw = 0, raw_gaze_pitch = 0;
+    // Gaze from the eye images (gaze-estimation-adas-0002), held between runs like `blend`.
+    std::optional<AdasGaze> adas;  // One Euro filtered (same settings as `gaze`)
+    long adas_seq = -1;            // frame it came from
+    float raw_adas_yaw = 0, raw_adas_pitch = 0;
     JobTiming job;
-    std::optional<StageTimes> bs_times;  // set when blendshapes ran on this mesh
-    double pnp_gaze_ms = 0;              // PnP + eye selection + gaze fusion + filters
+    std::optional<StageTimes> bs_times;    // set when blendshapes ran on this mesh
+    std::optional<StageTimes> adas_times;  // set when adas gaze ran on this mesh
+    double pnp_gaze_ms = 0;                // PnP + eye selection + gaze fusion + filters
 };
 
 struct AttribResult {
@@ -86,7 +97,8 @@ struct AttribResult {
 //
 //   frame -> [landmark worker] BlazeFace (only when lost) -> landmark -> BlazeFace re-check
 //                         |                                (det_hz) -> track mailbox
-//                         |   '-> [CPU worker] blendshape (bs_hz) -> PnP -> gaze -> face mailbox
+//                         |   '-> [CPU worker] blendshape (bs_hz) -> PnP -> gaze -> adas gaze
+//                         |                    (adas_hz, eye crops + PnP pose)    -> face mailbox
 //                         '-> [attr worker] face_attrib (attr_hz), on the ROI predicted from the
 //                             previous mesh, in parallel with landmark       -> attrib mailbox
 //
@@ -122,7 +134,7 @@ public:
     std::string describe() const;
 
 private:
-    enum Slot { DET, LM, BS, ATTR, NSLOTS };
+    enum Slot { DET, LM, BS, ATTR, ADAS, NSLOTS };
 
     Worker& worker_for(Device d);
     bool due(Slot s, double t) const;
@@ -131,7 +143,8 @@ private:
     void run_track(const Frame& f, double posted);                    // landmark worker
     void pull_track();                                                // landmark worker
     void detect(const Frame& f, TrackResult& r);                      // landmark worker
-    void run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Size frame, double posted);  // CPU worker
+    // rgb: the mesh's frame (adas eye crops); shares the pixels, no copy.
+    void run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Mat rgb, double posted);  // CPU worker
     void run_attrib(Roi face, const Frame& f, double posted);         // attr worker
     // post (lockstep) or try_post (live); a refused job counts as a skip for `slot`.
     bool dispatch(Worker& w, Slot slot, std::function<void()> job);
@@ -139,12 +152,13 @@ private:
     PipelineConfig cfg_;
     Trace* trace_;
     std::map<std::string, std::unique_ptr<Worker>> workers_;
-    Worker *det_w_, *lm_w_, *cpu_w_, *bs_w_ = nullptr, *attr_w_ = nullptr;
+    Worker *det_w_, *lm_w_, *cpu_w_, *bs_w_ = nullptr, *attr_w_ = nullptr, *adas_w_ = nullptr;
 
     std::unique_ptr<BlazeFaceDetector> det_;
     std::unique_ptr<FaceLandmarker> lm_;
     std::unique_ptr<FaceBlendshapes> bs_;
     std::unique_ptr<FaceAttribNet> attr_;
+    std::unique_ptr<AdasGazeNet> adas_;
     PnPHeadPose pnp_;
 
     // Tracker state, touched only on the landmark worker.
@@ -156,8 +170,11 @@ private:
     // Held blendshapes and the eye choice, touched only on the CPU worker.
     std::optional<Blendshapes> blend_;
     long blend_seq_ = -1;
+    std::optional<AdasGaze> adas_gaze_;
+    long adas_seq_ = -1;
+    float raw_adas_yaw_ = 0, raw_adas_pitch_ = 0;
     EyeSelector eye_sel_;
-    OneEuro f_head_yaw_, f_head_pitch_, f_head_roll_, f_gaze_yaw_, f_gaze_pitch_;
+    OneEuro f_head_yaw_, f_head_pitch_, f_head_roll_, f_gaze_yaw_, f_gaze_pitch_, f_adas_yaw_, f_adas_pitch_;
 
     Mailbox<TrackResult> track_;
     Mailbox<FaceState> face_;

@@ -38,13 +38,17 @@ Pipeline::Pipeline(const PipelineConfig& cfg, Trace* trace)
       f_head_pitch_(cfg.filter_head),
       f_head_roll_(cfg.filter_head),
       f_gaze_yaw_(cfg.filter_gaze),
-      f_gaze_pitch_(cfg.filter_gaze) {
+      f_gaze_pitch_(cfg.filter_gaze),
+      f_adas_yaw_(cfg.filter_gaze),
+      f_adas_pitch_(cfg.filter_gaze) {
     cpu_w_ = &worker_for(Device::CPU);  // the face stage (PnP, gaze) always runs on the CPU worker
     det_w_ = &worker_for(cfg.det_dev);
     lm_w_ = &worker_for(cfg.lm_dev);
     const bool use_bs = !cfg.bs_model.empty() && cfg.bs_hz > 0, use_attr = !cfg.attr_model.empty() && cfg.attr_hz > 0;
+    const bool use_adas = !cfg.adas_model.empty() && cfg.adas_hz > 0;
     if (use_bs) bs_w_ = &worker_for(cfg.bs_dev);
     if (use_attr) attr_w_ = &worker_for(cfg.attr_dev);
+    if (use_adas) adas_w_ = &worker_for(cfg.adas_dev);
     for (auto& [name, w] : workers_) {
         const auto it = cfg.placement.find(name);
         if (it == cfg.placement.end()) continue;
@@ -90,6 +94,12 @@ Pipeline::Pipeline(const PipelineConfig& cfg, Trace* trace)
             return attr_->model();
         });
     }
+    if (use_adas) {
+        load(*adas_w_, ADAS, [&]() -> TfliteModel& {
+            adas_ = std::make_unique<AdasGazeNet>(cfg_.adas_model, cfg_.adas_dev);
+            return adas_->model();
+        });
+    }
     // Wait for all before reporting the first failure (the jobs reference this object).
     std::exception_ptr err;
     for (auto& f : loads) {
@@ -106,6 +116,7 @@ Pipeline::Pipeline(const PipelineConfig& cfg, Trace* trace)
     stats_[LM] = {"landmark", to_string(cfg.lm_dev), cfg.lm_hz};
     stats_[BS] = {"blendshape", to_string(cfg.bs_dev), bs_ ? cfg.bs_hz : 0};
     stats_[ATTR] = {"face_attrib", to_string(cfg.attr_dev), attr_ ? cfg.attr_hz : 0};
+    stats_[ADAS] = {"adas_gaze", to_string(cfg.adas_dev), adas_ ? cfg.adas_hz : 0};
 }
 
 Pipeline::~Pipeline() {
@@ -116,6 +127,7 @@ Pipeline::~Pipeline() {
     lm_w_->run_sync([&] { lm_.reset(); });
     if (bs_w_) bs_w_->run_sync([&] { bs_.reset(); });
     if (attr_w_) attr_w_->run_sync([&] { attr_.reset(); });
+    if (adas_w_) adas_w_->run_sync([&] { adas_.reset(); });
 }
 
 Worker& Pipeline::worker_for(Device d) {
@@ -150,6 +162,7 @@ std::string Pipeline::describe() const {
     line("landmark   ", cfg_.lm_dev, lm_w_, LM);
     line("blendshape ", cfg_.bs_dev, bs_w_, BS);
     line("face_attrib", cfg_.attr_dev, attr_w_, ATTR);
+    line("adas_gaze  ", cfg_.adas_dev, adas_w_, ADAS);
     if (bs_ && bs_->normalizes_input()) o << "  blendshape  input points normalized on the CPU (int8 model)\n";
     o << "  pnp+gaze    -> CPU worker\n" << place_info_;
     o << "  mode: " << (cfg_.lockstep ? "lockstep (every frame, deterministic)" : "live (skip when busy)") << "\n";
@@ -307,8 +320,8 @@ void Pipeline::run_track(const Frame& f, double posted) {
     // CPU stage on new meshes only, stamped with the mesh's own frame (blendshapes and PnP must
     // match the landmarks). A held mesh would give the same result again, so it is not re-sent.
     if (fresh) {
-        if (dispatch(*cpu_w_, BS, [this, mesh = mesh_, from = mesh_from_, size = f.rgb.size(), posted = Trace::now()] {
-                run_face(mesh, from, size, posted);
+        if (dispatch(*cpu_w_, BS, [this, mesh = mesh_, from = mesh_from_, rgb = f.rgb, posted = Trace::now()] {
+                run_face(mesh, from, rgb, posted);
             }))
             face_cleared_ = false;
     } else if (!mesh_ && !face_cleared_) {
@@ -329,15 +342,18 @@ void Pipeline::run_track(const Frame& f, double posted) {
     publish_track(std::move(r), f);
 }
 
-void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Size frame, double posted) {
+void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Mat rgb, double posted) {
     FaceState s;
     s.job.posted = posted;
     s.job.start = Trace::now();
     if (!mesh) {
         blend_.reset();
         blend_seq_ = -1;
+        adas_gaze_.reset();
+        adas_seq_ = -1;
         eye_sel_.reset();
-        for (OneEuro* f : {&f_head_yaw_, &f_head_pitch_, &f_head_roll_, &f_gaze_yaw_, &f_gaze_pitch_}) f->reset();
+        for (OneEuro* f : {&f_head_yaw_, &f_head_pitch_, &f_head_roll_, &f_gaze_yaw_, &f_gaze_pitch_, &f_adas_yaw_, &f_adas_pitch_})
+            f->reset();
         s.job.done = Trace::now();
         face_.put(s, from, s.job.done);
         notify_published();
@@ -354,10 +370,12 @@ void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Size frame
         blend_ = b;
         blend_seq_ = from.seq;
     }
+    std::optional<HeadPose> raw_pose;  // unfiltered, for the adas gaze input
     {
         TraceScope ts(trace_, cpu_w_->name(), "pnp+gaze", from.seq);
         const double t0 = Trace::now();
-        const HeadPose hp = pnp_.estimate(*mesh, frame);
+        const HeadPose hp = pnp_.estimate(*mesh, rgb.size());
+        if (hp.valid) raw_pose = hp;
         if (hp.valid) {
             s.pose = hp;
             s.eye_use = eye_sel_.update(from.t, hp.yaw);
@@ -388,6 +406,47 @@ void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Size frame
         }
         s.pnp_gaze_ms = (Trace::now() - t0) * 1e3;
     }
+    // Second gaze from the eye images, on the adas worker (needs this mesh's head pose).
+    if (adas_ && raw_pose && due(ADAS, from.t)) {
+        AdasGaze g;
+        adas_w_->run_sync([&] {
+            TraceScope ts(trace_, adas_w_->name(), "adas_gaze", from.seq);
+            g = adas_->run(rgb, *mesh, raw_pose->yaw, raw_pose->pitch, raw_pose->roll);
+        });
+        record(ADAS, from.t, adas_->times(), s.job.queue_ms());
+        s.adas_times = adas_->times();
+        raw_adas_yaw_ = g.yaw;
+        raw_adas_pitch_ = g.pitch;
+        g.yaw = static_cast<float>(f_adas_yaw_(from.t, g.yaw));
+        g.pitch = static_cast<float>(f_adas_pitch_(from.t, g.pitch));
+        const float d2r = static_cast<float>(M_PI / 180);
+        cv::Vec3f d(std::tan(g.yaw * d2r), -std::tan(g.pitch * d2r), -1.f);
+        d /= static_cast<float>(cv::norm(d));
+        g.dir2d = {d[0], d[1]};
+        adas_gaze_ = g;
+        adas_seq_ = from.seq;
+    }
+    s.adas = adas_gaze_;
+    s.adas_seq = adas_seq_;
+    s.bs_gaze = s.gaze;
+    s.raw_bs_gaze_yaw = s.raw_gaze_yaw;
+    s.raw_bs_gaze_pitch = s.raw_gaze_pitch;
+    if (cfg_.gaze_source == PipelineConfig::GazeSource::ADAS && s.eye_use != EyeUse::NONE) {
+        s.gaze.reset();
+        if (adas_gaze_ && adas_seq_ == from.seq) {
+            FusedGaze g;
+            g.valid = true;
+            g.yaw = adas_gaze_->yaw;
+            g.pitch = adas_gaze_->pitch;
+            g.origin = adas_gaze_->origin;
+            g.dir2d = adas_gaze_->dir2d;
+            s.gaze = g;
+            s.raw_gaze_yaw = raw_adas_yaw_;
+            s.raw_gaze_pitch = raw_adas_pitch_;
+        }
+    }
+    s.raw_adas_yaw = raw_adas_yaw_;
+    s.raw_adas_pitch = raw_adas_pitch_;
     s.blend = blend_;
     s.blend_seq = blend_seq_;
     s.job.done = Trace::now();
