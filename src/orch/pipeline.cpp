@@ -417,17 +417,6 @@ void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Mat rgb, d
         notify_published();
         return;
     }
-    if (bs_ && due(BS, from.t)) {
-        Blendshapes b;
-        bs_w_->run_sync([&] {
-            TraceScope ts(trace_, bs_w_->name(), "blendshape", from.seq);
-            b = bs_->run(*mesh);
-        });
-        record(BS, from.t, bs_->times(), s.job.queue_ms());
-        s.bs_times = bs_->times();
-        blend_ = b;
-        blend_seq_ = from.seq;
-    }
     // Plausibility against the track, before anything is filtered: a jump in the face position /
     // size rejects the whole mesh, a jump in the head pose rejects the pose (and what is built on
     // it), a jump in a gaze rejects that gaze. Rejected values stay out of the judgement and the
@@ -444,8 +433,9 @@ void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Mat rgb, d
                                                {shift, shift, std::log1p(gs.face_scale)});
     }
     std::optional<HeadPose> raw_pose;  // unfiltered, for the adas gaze input
+    double pnp_ms = 0;
     {
-        TraceScope ts(trace_, cpu_w_->name(), "pnp+gaze", from.seq);
+        TraceScope ts(trace_, cpu_w_->name(), "pnp", from.seq);
         const double t0 = Trace::now();
         const HeadPose hp = pnp_.estimate(*mesh, rgb.size());
         if (hp.valid) {
@@ -457,6 +447,45 @@ void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Mat rgb, d
                 s.eye_use = eye_sel_.update(from.t, hp.yaw);
             }
         }
+        pnp_ms = (Trace::now() - t0) * 1e3;
+    }
+
+    // adas (eye images, needs this mesh's head pose) and the blendshapes (only the mesh) at the
+    // same time when they are on different devices; on one device, one after the other.
+    const bool run_adas = adas_ && raw_pose && due(ADAS, from.t);
+    AdasGaze ag;
+    auto adas_call = [&] {
+        TraceScope ts(trace_, adas_w_->name(), "adas_gaze", from.seq);
+        ag = adas_->run(rgb, *mesh, raw_pose->yaw, raw_pose->pitch, raw_pose->roll);
+    };
+    const bool adas_parallel = run_adas && adas_w_ != cpu_w_ && adas_w_ != bs_w_;
+    std::future<void> adas_job;
+    struct WaitFor {  // the job uses this frame's locals: never leave before it is done
+        std::future<void>& f;
+        ~WaitFor() {
+            if (f.valid()) f.wait();
+        }
+    } wait_adas{adas_job};
+    if (adas_parallel) adas_job = adas_w_->run_async(adas_call);
+    if (bs_ && due(BS, from.t)) {
+        Blendshapes b;
+        bs_w_->run_sync([&] {
+            TraceScope ts(trace_, bs_w_->name(), "blendshape", from.seq);
+            b = bs_->run(*mesh);
+        });
+        record(BS, from.t, bs_->times(), s.job.queue_ms());
+        s.bs_times = bs_->times();
+        blend_ = b;
+        blend_seq_ = from.seq;
+    }
+    if (run_adas) {
+        if (adas_parallel) adas_job.get();  // rethrows the job's exception
+        else adas_w_->run_sync(adas_call);
+    }
+
+    {
+        TraceScope ts(trace_, cpu_w_->name(), "gaze", from.seq);
+        const double t0 = Trace::now();
         // Gaze = this mesh's head pose + this mesh's eyeLook; held blendshapes from an older mesh
         // would pair one frame's eyes with another frame's head.
         if (s.pose && blend_ && blend_seq_ == from.seq) {
@@ -480,15 +509,10 @@ void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Mat rgb, d
             s.gaze->pitch = static_cast<float>(f_gaze_pitch_(from.t, s.gaze->pitch));
             s.gaze->dir2d = gaze_dir2d(s.gaze->yaw, s.gaze->pitch);
         }
-        s.pnp_gaze_ms = (Trace::now() - t0) * 1e3;
+        s.pnp_gaze_ms = pnp_ms + (Trace::now() - t0) * 1e3;
     }
-    // Second gaze from the eye images, on the adas worker (needs this mesh's head pose).
-    if (adas_ && raw_pose && due(ADAS, from.t)) {
-        AdasGaze g;
-        adas_w_->run_sync([&] {
-            TraceScope ts(trace_, adas_w_->name(), "adas_gaze", from.seq);
-            g = adas_->run(rgb, *mesh, raw_pose->yaw, raw_pose->pitch, raw_pose->roll);
-        });
+    if (run_adas) {
+        AdasGaze g = ag;
         record(ADAS, from.t, adas_->times(), s.job.queue_ms());
         s.adas_times = adas_->times();
         s.adas_ok = !gs.on || g_adas_.update(from.t, {g.yaw, g.pitch}, {gs.gaze_deg, gs.gaze_deg});
