@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <map>
 #include <memory>
@@ -54,6 +55,13 @@ struct PipelineConfig {
 
     float landmark_min_score = 0.5f;  // landmark presence below this = tracking lost
     double mesh_hold_s = 0.3;         // keep showing the last mesh this long after losing the face
+    // Detector re-check while tracking: the chosen face against the tracked mesh. Center distance
+    // (in detector-box sizes) above reseed_dist, or mesh / box size outside the scale range,
+    // means the track drifted: restart it from the detection.
+    float reseed_dist = 0.5f, reseed_scale_lo = 0.8f, reseed_scale_hi = 1.8f;
+    // Finding the face again: the detection nearest the last track (within 1 box size, if the
+    // track was seen in the last assoc_max_age_s), not the largest one (a passenger).
+    double assoc_max_age_s = 2.0;
     EyeSelectConfig eye_select;
     // Tuned on my_video / my_video2 (frame-to-frame jitter vs lag during head turns):
     // head -71..-86% jitter at 33-50 ms lag, gaze -69..-79% at 33-50 ms (tools/euro_tune.py).
@@ -78,6 +86,9 @@ struct TrackResult {
     long mesh_seq = -1;           // frame the mesh came from (older than frame.seq while held)
     JobTiming job;
     std::optional<StageTimes> det_times, lm_times;  // set when that model ran on this frame
+    // Detector re-check while tracking (det_ran with a mesh): chosen face vs the tracked mesh.
+    float det_dist = -1, det_scale = -1;  // -1 = not checked
+    bool reseeded = false;                // the track was restarted from the detection
 };
 
 // CPU-stage output: everything computed from one mesh. pose / gaze angles are One Euro
@@ -149,6 +160,8 @@ public:
     std::optional<Stamped<AttribResult>> attrib() const { return attrib_.get(); }
 
     std::vector<ModelStat> stats() const;
+    long reseeds() const { return reseeds_.load(); }        // track restarted from a re-check
+    long reacquired() const { return reacquired_.load(); }  // face found again after losing it
     std::string describe() const;
 
 private:
@@ -181,6 +194,9 @@ private:
 
     // Tracker state, touched only on the landmark worker.
     std::optional<FaceDet> last_det_;
+    std::optional<cv::Rect2f> last_track_box_;  // mesh extent of the last tracked frame
+    double last_track_t_ = -1;
+    std::atomic<long> reseeds_{0}, reacquired_{0};
     std::optional<Roi> roi_;
     std::optional<FaceMesh> mesh_;
     Stamp mesh_from_;            // frame the held mesh came from

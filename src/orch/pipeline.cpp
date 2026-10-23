@@ -19,6 +19,19 @@ namespace {
 constexpr float kAttrRoiScale = 1.1f / 1.5f;
 constexpr int kWarmupRuns = 3;
 
+// Axis-aligned extent of a mesh, frame pixels.
+cv::Rect2f mesh_box(const FaceMesh& m) {
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    for (const auto& p : m.pts) {
+        x0 = std::min(x0, p.x), x1 = std::max(x1, p.x);
+        y0 = std::min(y0, p.y), y1 = std::max(y1, p.y);
+    }
+    return {x0, y0, x1 - x0, y1 - y0};
+}
+
+cv::Point2f center(const cv::Rect2f& b) { return {b.x + b.width / 2, b.y + b.height / 2}; }
+float box_size(const cv::Rect2f& b) { return std::max(1.f, std::max(b.width, b.height)); }
+
 // Image-plane arrow direction for a gaze (inverse of yaw = atan2(x, -z), pitch = atan2(-y, -z)).
 cv::Point2f gaze_dir2d(float yaw_deg, float pitch_deg) {
     const float d2r = static_cast<float>(M_PI / 180);
@@ -285,11 +298,37 @@ void Pipeline::detect(const Frame& f, TrackResult& r) {
     r.det_times = det_->times();
     r.det_ran = true;
     r.det_n = static_cast<int>(dets.size());
-    if (!dets.empty()) {
-        last_det_ = dets[0];
-        if (!roi_) roi_ = FaceLandmarker::roi_from_detection(*last_det_);
-    } else {
+    if (dets.empty()) {
         last_det_.reset();
+        return;
+    }
+    // Which face is the driver: the one nearest the track (the current mesh, or the last one if
+    // it was seen recently), else the largest (dets are sorted by area).
+    std::optional<cv::Rect2f> ref;
+    if (mesh_) ref = mesh_box(*mesh_);
+    else if (last_track_box_ && f.t - last_track_t_ <= cfg_.assoc_max_age_s) ref = last_track_box_;
+    const FaceDet* pick = &dets[0];
+    if (ref) {
+        float best = 1.f;  // within one box size
+        for (const auto& d : dets) {
+            const float dist = static_cast<float>(cv::norm(center(d.box) - center(*ref))) / box_size(d.box);
+            if (dist < best) best = dist, pick = &d;
+        }
+    }
+    last_det_ = *pick;
+    if (!roi_) {
+        roi_ = FaceLandmarker::roi_from_detection(*last_det_);
+        ++reacquired_;
+    } else if (mesh_) {
+        // Re-check while tracking: has the track drifted off the face the detector sees?
+        const cv::Rect2f mb = mesh_box(*mesh_);
+        r.det_dist = static_cast<float>(cv::norm(center(pick->box) - center(mb))) / box_size(pick->box);
+        r.det_scale = box_size(mb) / box_size(pick->box);
+        if (r.det_dist > cfg_.reseed_dist || r.det_scale < cfg_.reseed_scale_lo || r.det_scale > cfg_.reseed_scale_hi) {
+            roi_ = FaceLandmarker::roi_from_detection(*last_det_);
+            r.reseeded = true;
+            ++reseeds_;
+        }
     }
 }
 
@@ -322,6 +361,8 @@ void Pipeline::run_track(const Frame& f, double posted) {
         if (m.score >= cfg_.landmark_min_score) {
             mesh_ = std::move(m);
             mesh_from_ = f.stamp();
+            last_track_box_ = mesh_box(*mesh_);
+            last_track_t_ = t;
             roi_ = FaceLandmarker::roi_from_mesh(*mesh_);
             fresh = true;
         } else {

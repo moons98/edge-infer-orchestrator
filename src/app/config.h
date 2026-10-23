@@ -46,6 +46,8 @@ struct AppConfig {
 
     float landmark_min_score = 0.5f;  // landmark presence below this = tracking lost
     double mesh_hold_s = 0.3;         // keep the last mesh this long after losing the face
+    float reseed_dist = 0.5f, reseed_scale_lo = 0.8f, reseed_scale_hi = 1.8f;  // PipelineConfig
+    double assoc_max_age_s = 2.0;
     EyeSelectConfig eye_select;
     OneEuroConfig filter_head{0.5, 0.03}, filter_gaze{0.5, 0.01};
     // Per-frame plausibility against the track (PipelineConfig::gate, dms/gate.h).

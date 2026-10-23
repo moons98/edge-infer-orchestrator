@@ -267,6 +267,10 @@ int main(int argc, char** argv) try {
     const bool fused = cfg.gaze_source == "fused";
     pc.landmark_min_score = cfg.landmark_min_score;
     pc.mesh_hold_s = cfg.mesh_hold_s;
+    pc.reseed_dist = cfg.reseed_dist;
+    pc.reseed_scale_lo = cfg.reseed_scale_lo;
+    pc.reseed_scale_hi = cfg.reseed_scale_hi;
+    pc.assoc_max_age_s = cfg.assoc_max_age_s;
     pc.eye_select = cfg.eye_select;
     pc.filter_head = cfg.filter_head;
     pc.filter_gaze = cfg.filter_gaze;
@@ -323,7 +327,7 @@ int main(int argc, char** argv) try {
                           "blinks,microsleeps,eye_note,head_yaw_raw,head_pitch_raw,gaze_yaw_raw,gaze_pitch_raw,"
                           "adas_yaw,adas_pitch,adas_yaw_raw,adas_pitch_raw,adas_seq,"
                           "bs_gaze_yaw,bs_gaze_pitch,bs_gaze_yaw_raw,bs_gaze_pitch_raw,"
-                          "track_ok,pose_ok,bs_gaze_ok,adas_ok,gaze_src\n");
+                          "track_ok,pose_ok,bs_gaze_ok,adas_ok,gaze_src,det_dist,det_scale,reseeded\n");
     }
     // Per-frame stage times (ms after the frame was ready, unless noted): enough to follow any
     // frame from decode to display. Model columns are empty when that model did not run on it.
@@ -507,8 +511,11 @@ int main(int argc, char** argv) try {
             else std::fprintf(csv, ",,,,");
             // Plausibility flags of this frame's values (empty: no CPU-stage result for it).
             if (face_ok)
-                std::fprintf(csv, "%d,%d,%d,%d,%d\n", face.track_ok, face.pose_ok, face.bs_gaze_ok, face.adas_ok, gaze_src);
-            else std::fprintf(csv, ",,,,\n");
+                std::fprintf(csv, "%d,%d,%d,%d,%d,", face.track_ok, face.pose_ok, face.bs_gaze_ok, face.adas_ok, gaze_src);
+            else std::fprintf(csv, ",,,,,");
+            // Detector re-check while tracking: chosen face vs the tracked mesh.
+            if (r.det_dist >= 0) std::fprintf(csv, "%.3f,%.3f,%d\n", r.det_dist, r.det_scale, r.reseeded);
+            else std::fprintf(csv, ",,\n");
         }
 
         const double wall = now_s();
@@ -654,6 +661,8 @@ int main(int argc, char** argv) try {
                 gate_frames, gate_track, gate_pose, gate_bs, gate_adas, gate_ear);
     std::printf("  judged gaze (%s): blendshape %ld, adas %ld frames, %ld switches\n", cfg.gaze_source.c_str(),
                 gaze_src_n[0], gaze_src_n[1], gaze_src_switches);
+    std::printf("  track: found again %ld times, restarted from a detector re-check %ld times\n", pipe.reacquired(),
+                pipe.reseeds());
     if (timing) std::fclose(timing);
 
     // Run summary: whole-run percentiles per model and stage, then end to end.

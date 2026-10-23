@@ -7,6 +7,10 @@ threads:
   cache_dir: "cache"       # compiled delegate graphs; "" = compile on every start (2.4 s vs 0.3 s)
 tracking:
   mesh_hold_s: 0.3         # keep showing the last mesh this long after losing the face
+  reseed_dist: 0.5         # detector re-check: track center this far from the face (box sizes) ...
+  reseed_scale_lo: 0.8     # ... or mesh / box size outside this range: restart the track there
+  reseed_scale_hi: 1.8      # normal tracking (test videos): distance <= 0.26, scale 1.00..1.29
+  assoc_max_age_s: 2       # finding the face again: nearest to a track seen this recently
   attrib_max_age_s: 1.5    # face_attrib result age limit
 filters:                   # One Euro on head pose and gaze (EAR is not filtered)
   head:
