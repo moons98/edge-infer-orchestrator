@@ -28,4 +28,7 @@ models:
   adas_gaze:
     path: "gaze_estimation_adas_0002_float32.tflite"
     device: "gpu"          # float: the int8 file loses ~4.6 deg pitch on the NPU
-    hz: 30                 # recorded next to the blendshape gaze; judgement does not use it yet
+    hz: 30
+  # Gaze the judgement uses: blendshape | adas | fused = adas while the two agree (each against
+  # its own road baseline), blendshape while they do not (adas yaw goes off looking up / down).
+  gaze_source: "fused"

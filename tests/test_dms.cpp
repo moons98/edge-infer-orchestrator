@@ -10,6 +10,7 @@
 #include "dms/dms_monitor.h"
 #include "dms/eye_select.h"
 #include "dms/gate.h"
+#include "dms/gaze_select.h"
 #include "dms/one_euro.h"
 #include "dms/gaze_zone.h"
 #include "dms/presence.h"
@@ -213,6 +214,39 @@ int main() {
         m.update(0, {0}, {15});
         m.update(1 / 30.0, {0}, {15});
         check(m.update(0.6, {50}, {15}), "gate: after a gap any value is accepted");
+    }
+    {
+        // Gaze selection on baseline-relative gazes: adas while they agree, blendshape while not.
+        GazeSelector g;
+        run(0, 1, 30, [&](double t) { g.update(t, Angles{2, 0}, Angles{0, 0}); });
+        check(g.used() == GazeSelector::Source::ADAS, "gaze select: agree -> adas");
+        run(1, 1.1, 30, [&](double t) { g.update(t, Angles{45, 0}, Angles{0, 20}); });
+        check(g.used() == GazeSelector::Source::ADAS, "gaze select: 0.1s of disagreement keeps adas");
+        std::optional<Angles> out;
+        run(1.1, 1.5, 30, [&](double t) { out = g.update(t, Angles{45, 0}, Angles{0, 20}); });
+        check(g.used() == GazeSelector::Source::BLENDSHAPE && out && out->pitch == 20, "gaze select: lasting disagreement -> blendshape");
+        run(1.5, 2, 30, [&](double t) { g.update(t, Angles{2, 0}, Angles{0, 0}); });
+        check(g.used() == GazeSelector::Source::ADAS && g.switches() == 2, "gaze select: agreeing again -> back to adas");
+        g.update(2.0, std::nullopt, Angles{0, 0});
+        check(g.used() == GazeSelector::Source::BLENDSHAPE, "gaze select: adas missing on a frame -> blendshape");
+    }
+    {
+        // Each gaze gets its own baseline, so their offset does not count as disagreement.
+        DmsConfig c;
+        c.fuse_gaze = true;
+        DmsMonitor m(c);
+        auto at = [](double t, Angles adas, Angles bs) {
+            DmsInput in;
+            in.t = t, in.face = true, in.ear = 0.3f, in.head = Angles{0, -20}, in.gaze = adas, in.gaze_alt = bs;
+            return in;
+        };
+        run(0, 8, 30, [&](double t) { m.update(at(t, {10, 5}, {0, 0})); });
+        check(m.baseline().ready() && m.baseline().has_gaze2(), "fused: both gaze baselines taken");
+        check(m.gaze_used() == GazeSelector::Source::ADAS && m.gaze_rel() && std::abs(m.gaze_rel()->yaw) < 0.5,
+              "fused: on the road, adas relative to its own baseline");
+        run(8, 9, 30, [&](double t) { m.update(at(t, {55, 30}, {0, 30})); });  // looking up: adas yaw goes off
+        check(m.gaze_used() == GazeSelector::Source::BLENDSHAPE && m.distraction().zone() == Zone::UP,
+              "fused: adas yaw wrong when looking up -> blendshape, zone UP");
     }
     {
         // 10 Hz updates give the same timing.

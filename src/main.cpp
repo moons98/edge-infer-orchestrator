@@ -257,12 +257,14 @@ int main(int argc, char** argv) try {
     pc.bs_hz = cfg.blendshape.hz;
     pc.attr_hz = cfg.face_attrib.hz;
     pc.adas_hz = cfg.adas_gaze.hz;
-    if (cfg.gaze_source == "adas") {
-        if (pc.adas_model.empty()) throw std::invalid_argument("models/gaze_source adas needs models/adas_gaze/hz > 0");
-        pc.gaze_source = PipelineConfig::GazeSource::ADAS;
+    if (cfg.gaze_source == "adas" || cfg.gaze_source == "fused") {
+        if (pc.adas_model.empty())
+            throw std::invalid_argument("models/gaze_source " + cfg.gaze_source + " needs models/adas_gaze/hz > 0");
+        pc.gaze_source = PipelineConfig::GazeSource::ADAS;  // fused: the judgement picks (DmsConfig::fuse_gaze)
     } else if (cfg.gaze_source != "blendshape") {
-        throw std::invalid_argument("models/gaze_source must be blendshape or adas, not " + cfg.gaze_source);
+        throw std::invalid_argument("models/gaze_source must be blendshape, adas or fused, not " + cfg.gaze_source);
     }
+    const bool fused = cfg.gaze_source == "fused";
     pc.landmark_min_score = cfg.landmark_min_score;
     pc.mesh_hold_s = cfg.mesh_hold_s;
     pc.eye_select = cfg.eye_select;
@@ -298,7 +300,9 @@ int main(int argc, char** argv) try {
     if (!lockstep) pipe.start_pull([&cap](Frame& f) { return cap.try_next(f); });
     const FrameSource* src = &cap.source();
 
-    DmsMonitor dms(cfg.dms);
+    DmsConfig dms_cfg = cfg.dms;
+    dms_cfg.fuse_gaze = fused;
+    DmsMonitor dms(dms_cfg);
 
     std::unique_ptr<Recorder> recorder;
     if (!a.out.empty()) recorder = std::make_unique<Recorder>(a.out, src->fps(), lockstep);
@@ -319,7 +323,7 @@ int main(int argc, char** argv) try {
                           "blinks,microsleeps,eye_note,head_yaw_raw,head_pitch_raw,gaze_yaw_raw,gaze_pitch_raw,"
                           "adas_yaw,adas_pitch,adas_yaw_raw,adas_pitch_raw,adas_seq,"
                           "bs_gaze_yaw,bs_gaze_pitch,bs_gaze_yaw_raw,bs_gaze_pitch_raw,"
-                          "track_ok,pose_ok,bs_gaze_ok,adas_ok\n");
+                          "track_ok,pose_ok,bs_gaze_ok,adas_ok,gaze_src\n");
     }
     // Per-frame stage times (ms after the frame was ready, unless noted): enough to follow any
     // frame from decode to display. Model columns are empty when that model did not run on it.
@@ -344,6 +348,8 @@ int main(int argc, char** argv) try {
     double fps = 0, last_log = -1, lat_ema = 0, first_t = 0, last_t = 0;
     long frames = 0, last_seq = -1, face_checked = 0, face_missed = 0;
     long gate_frames = 0, gate_track = 0, gate_pose = 0, gate_bs = 0, gate_adas = 0, gate_ear = 0;  // rejections
+    long gaze_src_n[2] = {0, 0}, gaze_src_switches = 0;  // judged gaze from blendshape / adas
+    int last_gaze_src = -1;
     const double wall0 = now_s();
     double prev_wall = wall0;
 
@@ -427,12 +433,20 @@ int main(int argc, char** argv) try {
                 case EyeUse::NONE: break;
             }
         }
-        if (face.gaze) din.gaze = Angles{face.gaze->yaw, face.gaze->pitch};
+        if (face.gaze && (!fused || face.gaze_src == 1)) din.gaze = Angles{face.gaze->yaw, face.gaze->pitch};
+        if (fused && face.bs_gaze) din.gaze_alt = Angles{face.bs_gaze->yaw, face.bs_gaze->pitch};
         if (face.pose) din.head = Angles{face.pose->yaw, face.pose->pitch};
         if (attrib && t - at->frame_t <= cfg.attrib_max_age_s)
             din.attrib = AccessoryProbs{attrib->glasses, attrib->sunglasses, attrib->mask};
         for (const auto& e : dms.update(din))
             std::printf("EVENT t=%.2f %s %s\n", e.t, to_string(e.alert), e.on ? "on" : "off");
+        // Which estimate the judged gaze came from: -1 none, 0 blendshape, 1 adas.
+        const int gaze_src = fused ? static_cast<int>(dms.gaze_used()) : face_ok ? face.gaze_src : -1;
+        if (gaze_src >= 0) {
+            ++gaze_src_n[gaze_src];
+            if (last_gaze_src >= 0 && gaze_src != last_gaze_src) ++gaze_src_switches;
+            last_gaze_src = gaze_src;
+        }
         {
             const Baseline& b = dms.baseline();
             // Once per episode: while the head keeps moving it restarts on every frame.
@@ -493,8 +507,8 @@ int main(int argc, char** argv) try {
             else std::fprintf(csv, ",,,,");
             // Plausibility flags of this frame's values (empty: no CPU-stage result for it).
             if (face_ok)
-                std::fprintf(csv, "%d,%d,%d,%d\n", face.track_ok, face.pose_ok, face.bs_gaze_ok, face.adas_ok);
-            else std::fprintf(csv, ",,,\n");
+                std::fprintf(csv, "%d,%d,%d,%d,%d\n", face.track_ok, face.pose_ok, face.bs_gaze_ok, face.adas_ok, gaze_src);
+            else std::fprintf(csv, ",,,,\n");
         }
 
         const double wall = now_s();
@@ -520,7 +534,8 @@ int main(int argc, char** argv) try {
             v.attrib = attrib;
             v.blend = face.blend;
             v.pose = face.pose;
-            v.gaze = face.gaze;
+            // The arrow shows the estimate the judgement used (fused: blendshape while adas is off).
+            v.gaze = fused && dms.gaze_used() == GazeSelector::Source::BLENDSHAPE ? face.bs_gaze : face.gaze;
             v.adas = face.adas;
             v.bs_gaze = face.bs_gaze;
             v.dms = &dms;
@@ -637,6 +652,8 @@ int main(int argc, char** argv) try {
     std::printf("  rejected as implausible (of %ld): mesh %ld, head pose %ld, blendshape gaze %ld, adas gaze %ld,"
                 " EAR (eyes disagree) %ld\n",
                 gate_frames, gate_track, gate_pose, gate_bs, gate_adas, gate_ear);
+    std::printf("  judged gaze (%s): blendshape %ld, adas %ld frames, %ld switches\n", cfg.gaze_source.c_str(),
+                gaze_src_n[0], gaze_src_n[1], gaze_src_switches);
     if (timing) std::fclose(timing);
 
     // Run summary: whole-run percentiles per model and stage, then end to end.

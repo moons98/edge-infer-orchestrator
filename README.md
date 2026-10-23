@@ -10,13 +10,16 @@ eye state, head pose and gaze, and drawn on the camera image with alerts.
 | Face landmarks (478 points) | MediaPipe Face Landmarker v2 | GPU | every frame while tracking | EAR (eye closure), head pose, next frame's crop |
 | Face blendshapes (52, int8) | MediaPipe Face Landmarker v2, quantized by the team | HTP | 30 Hz | eyeLook → gaze |
 | face_attrib_net w8a8 | Qualcomm AI Hub Models | HTP | 2 Hz | glasses / sunglasses / mask |
-| gaze-estimation-adas-0002 | OpenVINO Open Model Zoo (PINTO's ONNX → TFLite) | GPU | 30 Hz | second gaze estimate from the eye images (`models/gaze_source: adas` to judge on it) |
+| gaze-estimation-adas-0002 | OpenVINO Open Model Zoo (PINTO's ONNX → TFLite) | GPU | 30 Hz | second gaze estimate from the eye images, fused with the blendshape one |
 
 Head pose comes from fitting MediaPipe's canonical 3D face to the landmarks (`cv::solvePnP`);
 gaze is head pose plus the eye-in-head direction from the blendshape eyeLook coefficients. The adas
 model gives a second gaze from both eye crops and the head pose. `models/gaze_source` picks the one
-the judgement uses (blendshape by default); both are in the CSV (`bs_gaze_*`, `adas_*`) and drawn
-with the debug overlay (purple, blue).
+the judgement uses: `fused` (default) judges on adas while the two agree, each against its own road
+baseline, and on blendshape while they do not (adas yaw goes wrong looking up or down); `blendshape`
+or `adas` use one. Both are in the CSV (`bs_gaze_*`, `adas_*`, `gaze_src`) and drawn with the debug
+overlay (purple, blue). Each frame's face position, head pose and gazes are also checked against the
+track (a value that jumps is left out of the judgement; `gating/*` in runtime.yaml).
 
 ## Layout
 

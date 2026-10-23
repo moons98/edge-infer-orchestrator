@@ -34,7 +34,8 @@ struct AppConfig {
     // Gaze from the eye crops. Float on the GPU: the int8 NPU file loses ~4.6 deg pitch (median)
     // and int16 activations do not run on v68.
     ModelSpec adas_gaze{"gaze_estimation_adas_0002_float32.tflite", "gpu", 30};
-    // Gaze the judgement uses: blendshape (eyeLook + head pose) | adas (needs adas_gaze on).
+    // Gaze the judgement uses: blendshape (eyeLook + head pose) | adas | fused (adas while the two
+    // agree, blendshape while they do not; adas / fused need adas_gaze on).
     std::string gaze_source = "blendshape";
 
     CameraControls camera;       // usb webcam: fixed exposure / gain / white balance / focus

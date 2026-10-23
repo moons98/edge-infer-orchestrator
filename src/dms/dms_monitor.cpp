@@ -20,7 +20,8 @@ DmsMonitor::DmsMonitor(DmsConfig cfg)
       eyes_(cfg.eyes),
       base_(cfg.baseline),
       distraction_(cfg.distraction),
-      alerts_(cfg.alerts) {}
+      alerts_(cfg.alerts),
+      sel_(cfg.gaze_select) {}
 
 void DmsMonitor::reset() {
     accessories_.reset();
@@ -31,6 +32,8 @@ void DmsMonitor::reset() {
     eye_note_ = EyeNote::NONE;
     show_gaze_ = false;
     gaze_rel_.reset();
+    sel_.reset();
+    gaze_used_ = GazeSelector::Source::NONE;
 }
 
 std::vector<AlertEvent> DmsMonitor::update(const DmsInput& in) {
@@ -63,12 +66,21 @@ std::vector<AlertEvent> DmsMonitor::update(const DmsInput& in) {
 
     // Head stillness from every frame with a face, gaze only from open eyes.
     const bool open = eyes_.state() == EyeState::OPEN || eye_note_ == EyeNote::SUNGLASSES;
-    base_.update(in.t, in.head, open ? in.gaze : std::nullopt);
+    base_.update(in.t, in.head, open ? in.gaze : std::nullopt, open ? in.gaze_alt : std::nullopt);
 
     gaze_rel_.reset();
-    if (in.gaze && base_.ready()) gaze_rel_ = Angles{in.gaze->yaw - base_.gaze().yaw, in.gaze->pitch - base_.gaze().pitch};
+    gaze_used_ = GazeSelector::Source::NONE;
+    auto rel = [](std::optional<Angles> g, Angles b) {
+        return g ? std::optional<Angles>(Angles{g->yaw - b.yaw, g->pitch - b.pitch}) : std::nullopt;
+    };
+    if (base_.ready() && cfg_.fuse_gaze && base_.has_gaze2()) {
+        gaze_rel_ = sel_.update(in.t, rel(in.gaze, base_.gaze()), rel(in.gaze_alt, base_.gaze2()));
+        gaze_used_ = sel_.used();
+    } else if (base_.ready()) {
+        gaze_rel_ = rel(in.gaze, base_.gaze());
+    }
     if (base_.ready()) distraction_.update(in.t, gaze_rel_, closed);
-    show_gaze_ = in.gaze && !closed;
+    show_gaze_ = (in.gaze || in.gaze_alt) && !closed;
 
     return alerts_.update(in.t, true, eyes_.alarm(), distraction_.alarm());
 }

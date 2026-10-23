@@ -25,3 +25,6 @@ gating:                    # is this frame's value one the track could have prod
   accept_after: 3          # rejected this many frames in a row: accept and restart from it
   max_gap_s: 0.3           # nothing accepted for this long: accept and restart
   ear_asym: 0.15           # both eyes used and EARs this far apart: no EAR this frame (0 = off)
+gaze_fusion:               # models/gaze_source fused: adas while it agrees with blendshape
+  max_diff_deg: 20         # disagree beyond this (each relative to its own road baseline) ...
+  hold_s: 0.2              # ... for this long: use blendshape until they agree again

@@ -19,6 +19,14 @@ namespace {
 constexpr float kAttrRoiScale = 1.1f / 1.5f;
 constexpr int kWarmupRuns = 3;
 
+// Image-plane arrow direction for a gaze (inverse of yaw = atan2(x, -z), pitch = atan2(-y, -z)).
+cv::Point2f gaze_dir2d(float yaw_deg, float pitch_deg) {
+    const float d2r = static_cast<float>(M_PI / 180);
+    cv::Vec3f d(std::tan(yaw_deg * d2r), -std::tan(pitch_deg * d2r), -1.f);
+    d /= static_cast<float>(cv::norm(d));
+    return {d[0], d[1]};
+}
+
 const char* worker_key(Device d) {
     switch (d) {
         case Device::CPU: return "CPU";
@@ -429,11 +437,7 @@ void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Mat rgb, d
             s.raw_gaze_pitch = s.gaze->pitch;
             s.gaze->yaw = static_cast<float>(f_gaze_yaw_(from.t, s.gaze->yaw));
             s.gaze->pitch = static_cast<float>(f_gaze_pitch_(from.t, s.gaze->pitch));
-            // Arrow direction from the filtered angles (inverse of yaw = atan2(x, -z), pitch = atan2(-y, -z)).
-            const float d2r = static_cast<float>(M_PI / 180);
-            cv::Vec3f d(std::tan(s.gaze->yaw * d2r), -std::tan(s.gaze->pitch * d2r), -1.f);
-            d /= static_cast<float>(cv::norm(d));
-            s.gaze->dir2d = {d[0], d[1]};
+            s.gaze->dir2d = gaze_dir2d(s.gaze->yaw, s.gaze->pitch);
         }
         s.pnp_gaze_ms = (Trace::now() - t0) * 1e3;
     }
@@ -452,10 +456,7 @@ void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Mat rgb, d
             raw_adas_pitch_ = g.pitch;
             g.yaw = static_cast<float>(f_adas_yaw_(from.t, g.yaw));
             g.pitch = static_cast<float>(f_adas_pitch_(from.t, g.pitch));
-            const float d2r = static_cast<float>(M_PI / 180);
-            cv::Vec3f d(std::tan(g.yaw * d2r), -std::tan(g.pitch * d2r), -1.f);
-            d /= static_cast<float>(cv::norm(d));
-            g.dir2d = {d[0], d[1]};
+            g.dir2d = gaze_dir2d(g.yaw, g.pitch);
             adas_gaze_ = g;
             adas_seq_ = from.seq;
         }
@@ -465,9 +466,13 @@ void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Mat rgb, d
     s.bs_gaze = s.gaze;
     s.raw_bs_gaze_yaw = s.raw_gaze_yaw;
     s.raw_bs_gaze_pitch = s.raw_gaze_pitch;
+    s.gaze_src = s.gaze ? 0 : -1;
+    const bool adas_now = adas_gaze_ && adas_seq_ == from.seq && s.eye_use != EyeUse::NONE;
     if (cfg_.gaze_source == PipelineConfig::GazeSource::ADAS && s.eye_use != EyeUse::NONE) {
         s.gaze.reset();
-        if (adas_gaze_ && adas_seq_ == from.seq) {
+        s.gaze_src = -1;
+        if (adas_now) {
+            s.gaze_src = 1;
             FusedGaze g;
             g.valid = true;
             g.yaw = adas_gaze_->yaw;

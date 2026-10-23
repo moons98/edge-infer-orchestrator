@@ -61,6 +61,8 @@ std::vector<ConfigEntry> config_entries(AppConfig& c) {
     add("gating/accept_after", &c.gate_accept_after);
     add("gating/max_gap_s", &c.gate_max_gap_s);
     add("gating/ear_asym", &c.gate_ear_asym);
+    add("gaze_fusion/max_diff_deg", &c.dms.gaze_select.max_diff_deg);
+    add("gaze_fusion/hold_s", &c.dms.gaze_select.hold_s);
 
     file = "dms";
     auto& d = c.dms;

@@ -19,6 +19,7 @@ void Baseline::reset() {
     last_sample_t_ = ready_t_ = restart_t_ = -1;
     restart_ = Restart::NONE;
     win_.clear();
+    has_gaze2_ = false;
 }
 
 const char* to_string(Baseline::Restart r) {
@@ -57,7 +58,7 @@ float spread(const std::vector<Angles>& v, Angles m) {
 
 }  // namespace
 
-void Baseline::update(double t, std::optional<Angles> head, std::optional<Angles> gaze) {
+void Baseline::update(double t, std::optional<Angles> head, std::optional<Angles> gaze, std::optional<Angles> gaze2) {
     if (ready_ || !head) return;  // no face: caught by the gap check when it comes back
     if (!win_.empty() && t - last_sample_t_ > cfg_.max_gap_s + 1e-6) {
         win_.clear();
@@ -65,7 +66,7 @@ void Baseline::update(double t, std::optional<Angles> head, std::optional<Angles
         restart_t_ = t;
     }
     last_sample_t_ = t;
-    win_.push_back({t, *head, gaze});
+    win_.push_back({t, *head, gaze, gaze2});
 
     std::vector<Angles> heads;
     for (const auto& s : win_) heads.push_back(s.head);
@@ -89,6 +90,11 @@ void Baseline::update(double t, std::optional<Angles> head, std::optional<Angles
     if (gazes.size() < win_.size() / 2) return;
     head_ = m;
     gaze_ = median_of(gazes);
+    std::vector<Angles> gazes2;
+    for (const auto& s : win_)
+        if (s.gaze2) gazes2.push_back(*s.gaze2);
+    has_gaze2_ = !gazes2.empty();
+    if (has_gaze2_) gaze2_ = median_of(gazes2);
     ready_ = true;
     ready_t_ = t;
 }

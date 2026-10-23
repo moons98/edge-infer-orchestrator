@@ -21,6 +21,7 @@ struct Angles {
 // the medians of head pose and of gaze. Gaze itself is not used to decide stillness: eyeLook
 // jitters by 10-30 deg even when looking ahead, and the median takes care of it.
 // No head pose for max_gap_s (face lost) starts over; eyes closed only leave out gaze samples.
+// gaze2 (optional) is a second gaze estimate with its own baseline (fused gaze, gaze_select.h).
 struct BaselineConfig {
     double calib_s = 3.0;
     float max_head_spread_deg = 5.0f;
@@ -34,11 +35,14 @@ public:
 
     explicit Baseline(BaselineConfig cfg = {}) : cfg_(cfg) {}
     // head: none = no face. gaze: none when it is not to be trusted (eyes closed).
-    void update(double t, std::optional<Angles> head, std::optional<Angles> gaze);
+    void update(double t, std::optional<Angles> head, std::optional<Angles> gaze,
+                std::optional<Angles> gaze2 = std::nullopt);
     bool ready() const { return ready_; }
     double progress(double t) const;  // 0..1 while calibrating
     Angles head() const { return head_; }
     Angles gaze() const { return gaze_; }
+    bool has_gaze2() const { return has_gaze2_; }  // there were gaze2 samples to take it from
+    Angles gaze2() const { return gaze2_; }
     double ready_t() const { return ready_t_; }  // when it calibrated
     Restart last_restart() const { return restart_; }
     double last_restart_t() const { return restart_t_; }
@@ -49,7 +53,7 @@ private:
     struct Sample {
         double t;
         Angles head;
-        std::optional<Angles> gaze;
+        std::optional<Angles> gaze, gaze2;
     };
 
     BaselineConfig cfg_;
@@ -58,7 +62,8 @@ private:
     Restart restart_ = Restart::NONE;
     double restart_t_ = -1;
     std::deque<Sample> win_;  // the still stretch so far
-    Angles head_, gaze_;
+    Angles head_, gaze_, gaze2_;
+    bool has_gaze2_ = false;
 };
 const char* to_string(Baseline::Restart r);
 

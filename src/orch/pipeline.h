@@ -39,7 +39,8 @@ struct PipelineConfig {
     double det_hz = 5, bs_hz = 30, attr_hz = 10, adas_hz = 30;
     // Which gaze the judgement gets (FaceState::gaze). ADAS: the adas gaze of this mesh; none when
     // it did not run on it (no switching between the two, their offsets differ), the blendshape
-    // head-only gaze when the head is turned too far for the eyes (EyeUse::NONE).
+    // head-only gaze when the head is turned too far for the eyes (EyeUse::NONE). (fused is
+    // ADAS here: the judgement picks between `gaze` and `bs_gaze`, see dms/gaze_select.h.)
     enum class GazeSource { BLENDSHAPE, ADAS } gaze_source = GazeSource::BLENDSHAPE;
     double lm_hz = 30;  // nominal (= source fps), only for the stats panel
     // true : every submitted frame runs to completion before submit() returns (files: same
@@ -97,6 +98,7 @@ struct FaceState {
     // Plausibility of this frame's values (GateSettings); false = left out of the judgement.
     // track_ok false (the mesh jumped) also clears pose_ok; each gaze is checked on its own.
     bool track_ok = true, pose_ok = true, bs_gaze_ok = true, adas_ok = true;
+    int gaze_src = -1;  // which estimate `gaze` came from: -1 none, 0 blendshape, 1 adas
     JobTiming job;
     std::optional<StageTimes> bs_times;    // set when blendshapes ran on this mesh
     std::optional<StageTimes> adas_times;  // set when adas gaze ran on this mesh

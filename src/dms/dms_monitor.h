@@ -6,6 +6,7 @@
 #include "dms/accessories.h"
 #include "dms/alerts.h"
 #include "dms/eye_state.h"
+#include "dms/gaze_select.h"
 #include "dms/gaze_zone.h"
 #include "dms/presence.h"
 
@@ -16,7 +17,8 @@ struct DmsInput {
     double t = 0;
     bool face = false;                     // landmarks valid on this frame
     std::optional<float> ear;              // mean EAR of both eyes
-    std::optional<Angles> gaze;            // head pose + eyeLook (camera frame, deg)
+    std::optional<Angles> gaze;            // head pose + eyeLook, or adas when fused (camera frame, deg)
+    std::optional<Angles> gaze_alt;        // fused only: the blendshape gaze (GazeSelector)
     std::optional<Angles> head;            // head pose yaw / pitch
     std::optional<AccessoryProbs> attrib;  // latest face_attrib result
 };
@@ -35,6 +37,10 @@ struct DmsConfig {
     // face_attrib is only trusted on a roughly frontal face (it reports sunglasses on a face
     // looking down); outside this the accessory states hold.
     float attrib_max_yaw_deg = 25.0f, attrib_max_pitch_deg = 15.0f;
+    // models/gaze_source fused: judge on adas (gaze) or blendshape (gaze_alt), each relative to its
+    // own baseline, whichever GazeSelector picks.
+    bool fuse_gaze = false;
+    GazeSelectConfig gaze_select;
 };
 
 // All judgement in one place, fed once per shown frame. Runs only while the driver is present;
@@ -57,6 +63,9 @@ public:
     const AlertManager& alerts() const { return alerts_; }
     bool show_gaze() const { return show_gaze_; }  // off while the eyes are closed
     std::optional<Angles> gaze_rel() const { return gaze_rel_; }
+    // fused: which estimate gaze_rel came from (NONE when not fused or no gaze).
+    GazeSelector::Source gaze_used() const { return gaze_used_; }
+    long gaze_switches() const { return sel_.switches(); }
 
 private:
     void reset();
@@ -71,6 +80,8 @@ private:
     EyeNote eye_note_ = EyeNote::NONE;
     bool show_gaze_ = false;
     std::optional<Angles> gaze_rel_;
+    GazeSelector sel_;
+    GazeSelector::Source gaze_used_ = GazeSelector::Source::NONE;
 };
 
 const char* to_string(DmsMonitor::EyeNote n);
