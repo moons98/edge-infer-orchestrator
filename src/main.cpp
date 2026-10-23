@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -267,6 +268,13 @@ int main(int argc, char** argv) try {
     pc.eye_select = cfg.eye_select;
     pc.filter_head = cfg.filter_head;
     pc.filter_gaze = cfg.filter_gaze;
+    pc.gate.on = cfg.gate_on != 0;
+    pc.gate.face_shift = cfg.gate_face_shift;
+    pc.gate.face_scale = cfg.gate_face_scale;
+    pc.gate.head_deg = cfg.gate_head_deg;
+    pc.gate.gaze_deg = cfg.gate_gaze_deg;
+    pc.gate.gate.accept_after = cfg.gate_accept_after;
+    pc.gate.gate.max_gap_s = cfg.gate_max_gap_s;
     pc.lm_hz = source->fps();
     pc.lockstep = lockstep;
     pc.placement = layout.workers;
@@ -310,7 +318,8 @@ int main(int argc, char** argv) try {
                           "present,calibrated,zone,off_road_s,distract_alarm,alert,glasses_on,sunglasses_on,mask_on,"
                           "blinks,microsleeps,eye_note,head_yaw_raw,head_pitch_raw,gaze_yaw_raw,gaze_pitch_raw,"
                           "adas_yaw,adas_pitch,adas_yaw_raw,adas_pitch_raw,adas_seq,"
-                          "bs_gaze_yaw,bs_gaze_pitch,bs_gaze_yaw_raw,bs_gaze_pitch_raw\n");
+                          "bs_gaze_yaw,bs_gaze_pitch,bs_gaze_yaw_raw,bs_gaze_pitch_raw,"
+                          "track_ok,pose_ok,bs_gaze_ok,adas_ok\n");
     }
     // Per-frame stage times (ms after the frame was ready, unless noted): enough to follow any
     // frame from decode to display. Model columns are empty when that model did not run on it.
@@ -334,6 +343,7 @@ int main(int argc, char** argv) try {
     Frame frame;
     double fps = 0, last_log = -1, lat_ema = 0, first_t = 0, last_t = 0;
     long frames = 0, last_seq = -1, face_checked = 0, face_missed = 0;
+    long gate_frames = 0, gate_track = 0, gate_pose = 0, gate_bs = 0, gate_adas = 0, gate_ear = 0;  // rejections
     const double wall0 = now_s();
     double prev_wall = wall0;
 
@@ -390,6 +400,23 @@ int main(int argc, char** argv) try {
         din.face = r.mesh.has_value();
         // A held mesh gives no EAR (the eye state's own grace covers the gap).
         if (!mesh_fresh) ear.reset();
+        // A mesh or head pose that jumped against the track gives no EAR; neither do two eyes
+        // that disagree a lot while both are used (one of them misread; a wink is rare).
+        bool ear_asym = false;
+        if (ear && face_ok && (!face.track_ok || !face.pose_ok)) ear.reset();
+        if (ear && face_ok && face.eye_use == EyeUse::BOTH && cfg.gate_ear_asym > 0 &&
+            std::abs((*ear)[0] - (*ear)[1]) > cfg.gate_ear_asym) {
+            ear.reset();
+            ear_asym = true;
+        }
+        if (face_ok) {
+            gate_frames += 1;
+            gate_track += !face.track_ok;
+            gate_pose += face.track_ok && !face.pose_ok;
+            gate_bs += !face.bs_gaze_ok;
+            gate_adas += !face.adas_ok;
+            gate_ear += ear_asym;
+        }
         // EAR of the eyes this frame's head yaw allows (the far eye is foreshortened when turned);
         // without this frame's head pose the choice is unknown, so no EAR either.
         if (ear && face_ok) {
@@ -461,8 +488,12 @@ int main(int argc, char** argv) try {
             else std::fprintf(csv, ",,,,,");
             // gaze_* above is the judged one (models/gaze_source); the blendshape one is always here.
             if (face.bs_gaze)
-                std::fprintf(csv, "%.2f,%.2f,%.2f,%.2f\n", face.bs_gaze->yaw, face.bs_gaze->pitch, face.raw_bs_gaze_yaw,
+                std::fprintf(csv, "%.2f,%.2f,%.2f,%.2f,", face.bs_gaze->yaw, face.bs_gaze->pitch, face.raw_bs_gaze_yaw,
                              face.raw_bs_gaze_pitch);
+            else std::fprintf(csv, ",,,,");
+            // Plausibility flags of this frame's values (empty: no CPU-stage result for it).
+            if (face_ok)
+                std::fprintf(csv, "%d,%d,%d,%d\n", face.track_ok, face.pose_ok, face.bs_gaze_ok, face.adas_ok);
             else std::fprintf(csv, ",,,\n");
         }
 
@@ -603,6 +634,9 @@ int main(int argc, char** argv) try {
     std::printf("  judged %ld of %ld tracked frames\n", frames, tracked);
     std::printf("  head pose / gaze from the same frame: %ld/%ld frames (others judged without them)\n",
                 face_checked - face_missed, face_checked);
+    std::printf("  rejected as implausible (of %ld): mesh %ld, head pose %ld, blendshape gaze %ld, adas gaze %ld,"
+                " EAR (eyes disagree) %ld\n",
+                gate_frames, gate_track, gate_pose, gate_bs, gate_adas, gate_ear);
     if (timing) std::fclose(timing);
 
     // Run summary: whole-run percentiles per model and stage, then end to end.

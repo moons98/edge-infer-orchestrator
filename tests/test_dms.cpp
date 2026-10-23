@@ -9,6 +9,7 @@
 #include "dms/alerts.h"
 #include "dms/dms_monitor.h"
 #include "dms/eye_select.h"
+#include "dms/gate.h"
 #include "dms/one_euro.h"
 #include "dms/gaze_zone.h"
 #include "dms/presence.h"
@@ -190,6 +191,28 @@ int main() {
         check(n.off_road_s() == 0, "distraction: 0.4s back on the road resets the timer");
         run(3.4, 5.4, 30, [&](double t) { n.update(t, Angles{30, 0}, false); });
         check(!n.alarm(), "distraction: 2s + 2s with a real look back in between -> no alarm");
+    }
+    {
+        // Plausibility gate: a fast but smooth turn passes, a single jump does not.
+        MotionGate<1> g;
+        bool all_ok = true;
+        run(0, 1, 30, [&](double t) { all_ok &= g.update(t, {static_cast<float>(300 * t)}, {15}); });  // 300 deg/s
+        check(all_ok, "gate: a 300 deg/s smooth turn passes");
+        MotionGate<1> h;
+        run(0, 1, 30, [&](double t) { h.update(t, {0}, {15}); });
+        check(!h.update(1.0, {30}, {15}), "gate: a 30 deg jump in one frame is rejected");
+        check(h.update(1.0 + 1 / 30.0, {0}, {15}), "gate: ... and the track goes on from before the jump");
+        // A real step (the jump stays): accepted on the third frame, then followed.
+        MotionGate<1> k;
+        run(0, 1, 30, [&](double t) { k.update(t, {0}, {15}); });
+        const bool r1 = k.update(1.0, {40}, {15}), r2 = k.update(1.0 + 1 / 30.0, {40}, {15}),
+                   r3 = k.update(1.0 + 2 / 30.0, {40}, {15}), r4 = k.update(1.0 + 3 / 30.0, {40}, {15});
+        check(!r1 && !r2 && r3 && r4 && k.restarts() == 1, "gate: a jump that stays is accepted after accept_after frames");
+        // Nothing accepted for longer than max_gap_s: no prediction, accept.
+        MotionGate<1> m;
+        m.update(0, {0}, {15});
+        m.update(1 / 30.0, {0}, {15});
+        check(m.update(0.6, {50}, {15}), "gate: after a gap any value is accepted");
     }
     {
         // 10 Hz updates give the same timing.

@@ -53,6 +53,14 @@ std::vector<ConfigEntry> config_entries(AppConfig& c) {
     add("filters/head/beta", &c.filter_head.beta);
     add("filters/gaze/min_cutoff", &c.filter_gaze.min_cutoff);
     add("filters/gaze/beta", &c.filter_gaze.beta);
+    add("gating/on", &c.gate_on);
+    add("gating/face_shift", &c.gate_face_shift);
+    add("gating/face_scale", &c.gate_face_scale);
+    add("gating/head_deg", &c.gate_head_deg);
+    add("gating/gaze_deg", &c.gate_gaze_deg);
+    add("gating/accept_after", &c.gate_accept_after);
+    add("gating/max_gap_s", &c.gate_max_gap_s);
+    add("gating/ear_asym", &c.gate_ear_asym);
 
     file = "dms";
     auto& d = c.dms;

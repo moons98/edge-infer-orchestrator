@@ -1,5 +1,6 @@
 #include "orch/pipeline.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -40,7 +41,11 @@ Pipeline::Pipeline(const PipelineConfig& cfg, Trace* trace)
       f_gaze_yaw_(cfg.filter_gaze),
       f_gaze_pitch_(cfg.filter_gaze),
       f_adas_yaw_(cfg.filter_gaze),
-      f_adas_pitch_(cfg.filter_gaze) {
+      f_adas_pitch_(cfg.filter_gaze),
+      g_face_(cfg.gate.gate),
+      g_head_(cfg.gate.gate),
+      g_bs_gaze_(cfg.gate.gate),
+      g_adas_(cfg.gate.gate) {
     cpu_w_ = &worker_for(Device::CPU);  // the face stage (PnP, gaze) always runs on the CPU worker
     det_w_ = &worker_for(cfg.det_dev);
     lm_w_ = &worker_for(cfg.lm_dev);
@@ -354,6 +359,10 @@ void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Mat rgb, d
         eye_sel_.reset();
         for (OneEuro* f : {&f_head_yaw_, &f_head_pitch_, &f_head_roll_, &f_gaze_yaw_, &f_gaze_pitch_, &f_adas_yaw_, &f_adas_pitch_})
             f->reset();
+        g_face_.reset();
+        g_head_.reset();
+        g_bs_gaze_.reset();
+        g_adas_.reset();
         s.job.done = Trace::now();
         face_.put(s, from, s.job.done);
         notify_published();
@@ -370,21 +379,43 @@ void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Mat rgb, d
         blend_ = b;
         blend_seq_ = from.seq;
     }
+    // Plausibility against the track, before anything is filtered: a jump in the face position /
+    // size rejects the whole mesh, a jump in the head pose rejects the pose (and what is built on
+    // it), a jump in a gaze rejects that gaze. Rejected values stay out of the judgement and the
+    // filters; the state machines hold over the gap (dms/gate.h).
+    const GateSettings& gs = cfg_.gate;
+    {
+        float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+        for (const auto& p : mesh->pts) {
+            x0 = std::min(x0, p.x), x1 = std::max(x1, p.x);
+            y0 = std::min(y0, p.y), y1 = std::max(y1, p.y);
+        }
+        const float size = std::max(1.f, std::max(x1 - x0, y1 - y0)), shift = gs.face_shift * size;
+        s.track_ok = !gs.on || g_face_.update(from.t, {(x0 + x1) / 2, (y0 + y1) / 2, std::log(size)},
+                                               {shift, shift, std::log1p(gs.face_scale)});
+    }
     std::optional<HeadPose> raw_pose;  // unfiltered, for the adas gaze input
     {
         TraceScope ts(trace_, cpu_w_->name(), "pnp+gaze", from.seq);
         const double t0 = Trace::now();
         const HeadPose hp = pnp_.estimate(*mesh, rgb.size());
-        if (hp.valid) raw_pose = hp;
         if (hp.valid) {
-            s.pose = hp;
-            s.eye_use = eye_sel_.update(from.t, hp.yaw);
+            const float h = gs.head_deg;
+            s.pose_ok = s.track_ok && (!gs.on || g_head_.update(from.t, {hp.yaw, hp.pitch, hp.roll}, {h, h, h}));
+            if (s.pose_ok) {
+                raw_pose = hp;
+                s.pose = hp;
+                s.eye_use = eye_sel_.update(from.t, hp.yaw);
+            }
         }
         // Gaze = this mesh's head pose + this mesh's eyeLook; held blendshapes from an older mesh
         // would pair one frame's eyes with another frame's head.
         if (s.pose && blend_ && blend_seq_ == from.seq) {
             const FusedGaze g = fuse_gaze(*s.pose, *blend_, *mesh, s.eye_use);
-            if (g.valid) s.gaze = g;
+            if (g.valid) {
+                s.bs_gaze_ok = !gs.on || g_bs_gaze_.update(from.t, {g.yaw, g.pitch}, {gs.gaze_deg, gs.gaze_deg});
+                if (s.bs_gaze_ok) s.gaze = g;
+            }
         }
         if (s.pose) {
             s.raw_head_yaw = s.pose->yaw;
@@ -415,16 +446,19 @@ void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Mat rgb, d
         });
         record(ADAS, from.t, adas_->times(), s.job.queue_ms());
         s.adas_times = adas_->times();
-        raw_adas_yaw_ = g.yaw;
-        raw_adas_pitch_ = g.pitch;
-        g.yaw = static_cast<float>(f_adas_yaw_(from.t, g.yaw));
-        g.pitch = static_cast<float>(f_adas_pitch_(from.t, g.pitch));
-        const float d2r = static_cast<float>(M_PI / 180);
-        cv::Vec3f d(std::tan(g.yaw * d2r), -std::tan(g.pitch * d2r), -1.f);
-        d /= static_cast<float>(cv::norm(d));
-        g.dir2d = {d[0], d[1]};
-        adas_gaze_ = g;
-        adas_seq_ = from.seq;
+        s.adas_ok = !gs.on || g_adas_.update(from.t, {g.yaw, g.pitch}, {gs.gaze_deg, gs.gaze_deg});
+        if (s.adas_ok) {  // a rejected one leaves the held value (and adas_seq_) from an older frame
+            raw_adas_yaw_ = g.yaw;
+            raw_adas_pitch_ = g.pitch;
+            g.yaw = static_cast<float>(f_adas_yaw_(from.t, g.yaw));
+            g.pitch = static_cast<float>(f_adas_pitch_(from.t, g.pitch));
+            const float d2r = static_cast<float>(M_PI / 180);
+            cv::Vec3f d(std::tan(g.yaw * d2r), -std::tan(g.pitch * d2r), -1.f);
+            d /= static_cast<float>(cv::norm(d));
+            g.dir2d = {d[0], d[1]};
+            adas_gaze_ = g;
+            adas_seq_ = from.seq;
+        }
     }
     s.adas = adas_gaze_;
     s.adas_seq = adas_seq_;

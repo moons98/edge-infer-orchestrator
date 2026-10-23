@@ -12,6 +12,7 @@
 #include "io/capture.h"
 #include "models/face_models.h"
 #include "models/head_pose.h"
+#include "dms/gate.h"
 #include "dms/one_euro.h"
 #include "orch/affinity.h"
 #include "orch/mailbox.h"
@@ -20,6 +21,17 @@
 #include "orch/worker.h"
 
 namespace dms {
+
+// Per-frame plausibility limits (dms/gate.h): how far this frame's value may be from the track's
+// constant-velocity prediction.
+struct GateSettings {
+    bool on = true;
+    float face_shift = 0.3f;  // face center, fraction of the face size
+    float face_scale = 0.2f;  // face size, relative change
+    float head_deg = 15.f;    // head yaw / pitch / roll
+    float gaze_deg = 25.f;    // each gaze estimate (raw)
+    GateConfig gate;
+};
 
 struct PipelineConfig {
     std::string det_model, lm_model, bs_model, attr_model, adas_model;  // full paths; empty bs/attr/adas = off
@@ -45,6 +57,7 @@ struct PipelineConfig {
     // Tuned on my_video / my_video2 (frame-to-frame jitter vs lag during head turns):
     // head -71..-86% jitter at 33-50 ms lag, gaze -69..-79% at 33-50 ms (tools/euro_tune.py).
     OneEuroConfig filter_head{0.5, 0.03}, filter_gaze{0.5, 0.01};
+    GateSettings gate;
 };
 
 // When a job was handed to its worker, started and finished (steady-clock seconds).
@@ -81,6 +94,9 @@ struct FaceState {
     std::optional<AdasGaze> adas;  // One Euro filtered (same settings as `gaze`)
     long adas_seq = -1;            // frame it came from
     float raw_adas_yaw = 0, raw_adas_pitch = 0;
+    // Plausibility of this frame's values (GateSettings); false = left out of the judgement.
+    // track_ok false (the mesh jumped) also clears pose_ok; each gaze is checked on its own.
+    bool track_ok = true, pose_ok = true, bs_gaze_ok = true, adas_ok = true;
     JobTiming job;
     std::optional<StageTimes> bs_times;    // set when blendshapes ran on this mesh
     std::optional<StageTimes> adas_times;  // set when adas gaze ran on this mesh
@@ -175,6 +191,8 @@ private:
     float raw_adas_yaw_ = 0, raw_adas_pitch_ = 0;
     EyeSelector eye_sel_;
     OneEuro f_head_yaw_, f_head_pitch_, f_head_roll_, f_gaze_yaw_, f_gaze_pitch_, f_adas_yaw_, f_adas_pitch_;
+    MotionGate<3> g_face_, g_head_;    // face center x / y / log size; head yaw / pitch / roll
+    MotionGate<2> g_bs_gaze_, g_adas_;  // raw gaze yaw / pitch
 
     Mailbox<TrackResult> track_;
     Mailbox<FaceState> face_;

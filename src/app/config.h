@@ -47,6 +47,12 @@ struct AppConfig {
     double mesh_hold_s = 0.3;         // keep the last mesh this long after losing the face
     EyeSelectConfig eye_select;
     OneEuroConfig filter_head{0.5, 0.03}, filter_gaze{0.5, 0.01};
+    // Per-frame plausibility against the track (PipelineConfig::gate, dms/gate.h).
+    int gate_on = 1;
+    float gate_face_shift = 0.3f, gate_face_scale = 0.2f, gate_head_deg = 15.f, gate_gaze_deg = 25.f;
+    int gate_accept_after = 3;
+    double gate_max_gap_s = 0.3;
+    float gate_ear_asym = 0.15f;  // both eyes used and their EARs this far apart: no EAR (0 = off)
 
     DmsConfig dms;
     double attrib_max_age_s = 1.5;  // face_attrib result age limit

@@ -15,3 +15,13 @@ filters:                   # One Euro on head pose and gaze (EAR is not filtered
   gaze:
     min_cutoff: 0.5
     beta: 0.01
+gating:                    # is this frame's value one the track could have produced? (vs a
+                           # constant-velocity prediction; rejected values are not judged on)
+  on: 1
+  face_shift: 0.3          # face center jump, fraction of the face size
+  face_scale: 0.2          # face size jump, relative
+  head_deg: 15             # head yaw / pitch / roll jump
+  gaze_deg: 25             # gaze jump (each estimate)
+  accept_after: 3          # rejected this many frames in a row: accept and restart from it
+  max_gap_s: 0.3           # nothing accepted for this long: accept and restart
+  ear_asym: 0.15           # both eyes used and EARs this far apart: no EAR this frame (0 = off)
