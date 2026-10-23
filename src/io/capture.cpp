@@ -33,7 +33,10 @@ void CaptureThread::run() {
     for (long seq = 0;; ++seq) {
         Frame f;
         if (!src_->read(f.bgr, f.t)) break;
+        f.decode_ms = src_->last_decode_ms();
+        const auto c0 = clock::now();
         cv::cvtColor(f.bgr, f.rgb, cv::COLOR_BGR2RGB);
+        f.rgb_ms = std::chrono::duration<double, std::milli>(clock::now() - c0).count();
         f.seq = seq;
         if (pace_) std::this_thread::sleep_until(start + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(f.t)));
         f.wall = std::chrono::duration<double>(clock::now().time_since_epoch()).count();  // after pacing: "arrival"

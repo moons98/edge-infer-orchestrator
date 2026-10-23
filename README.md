@@ -78,7 +78,8 @@ to feed a file like a 30 fps camera instead (frames are skipped when a worker is
 Every second the log shows end-to-end latency (frame ready -> landmarks / judgement / display),
 result ages and per-model rate and latency; at exit a whole-run table gives queue / pre / infer /
 post / total p50/p95/p99 per model. `--stats out.csv` saves that table, `--timing out.csv` the
-per-frame stage times (any frame can be followed from decode to display).
+per-frame stage times (any frame can be followed from decode to display; the decode and BGR->RGB
+conversion on the capture thread and the judgement time are columns of their own).
 All threads are pinned to the big cores (4-7) by default (`--layout none` turns that off), and the
 capture thread and workers run SCHED_FIFO when the binary has CAP_SYS_NICE (`scripts/board.sh build`
 sets it with `sudo setcap`; `--no-rt` turns it off).

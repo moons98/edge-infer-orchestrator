@@ -18,6 +18,7 @@ struct Frame {
     double t = 0;      // source clock, seconds (capture time for live sources)
     long seq = -1;     // capture order, gaps = frames dropped before processing
     double wall = 0;   // steady-clock seconds when the frame was ready (decoded)
+    double decode_ms = -1, rgb_ms = 0;  // capture-thread work before `wall` (-1 = not measurable)
     Stamp stamp() const { return {t, seq, wall}; }
 };
 

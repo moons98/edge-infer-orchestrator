@@ -291,18 +291,20 @@ int main(int argc, char** argv) try {
     }
     // Per-frame stage times (ms after the frame was ready, unless noted): enough to follow any
     // frame from decode to display. Model columns are empty when that model did not run on it.
+    // decode / rgb (capture thread, before "ready") and judge (inputs -> judged) are durations.
     FILE* timing = nullptr;
     if (!a.timing.empty()) {
         timing = std::fopen(a.timing.c_str(), "w");
         if (!timing) throw std::runtime_error("cannot write " + a.timing);
-        std::fprintf(timing, "seq,t,track_posted,track_start,track_queue,det_pre,det_infer,det_post,lm_pre,lm_infer,lm_post,track_done,"
+        std::fprintf(timing, "seq,t,decode,rgb,track_posted,track_start,track_queue,det_pre,det_infer,det_post,lm_pre,lm_infer,lm_post,track_done,"
                              "face_seq,face_queue,bs_pre,bs_infer,bs_post,pnp_gaze,face_done,"
-                             "attr_seq,attr_queue,attr_pre,attr_infer,attr_post,attr_done,judged,shown\n");
+                             "attr_seq,attr_queue,attr_pre,attr_infer,attr_post,attr_done,main_recv,inputs,judge,judged,shown\n");
     }
     // End to end, from the frame being ready (decoded): landmarks published, judgement made, shown.
     // For a webcam add the ~7 ms MJPEG decode before "ready"; files in lockstep also count the
     // time a decoded frame waits for the previous one, so these are meaningful live / --realtime.
     LatencySeries e2e_lm, e2e_judged, e2e_shown, age_face, age_attr;
+    LatencySeries lat_decode, lat_rgb, lat_judge, lat_output;  // capture-thread work; judgement; drawing + output
     if (a.display) cv::namedWindow("dms", cv::WINDOW_AUTOSIZE);
     bool show_debug = a.debug, show_perf = a.perf;
 
@@ -347,6 +349,7 @@ int main(int argc, char** argv) try {
         if (!tr || tr->seq <= last_seq) continue;
         // Show each tracked frame once, on that frame's own image.
         last_seq = tr->seq;
+        const double recv_wall = now_s();
         TrackResult& r = tr->value;
         const double t = tr->frame_t;
         if (frames == 0) first_t = t;
@@ -356,6 +359,7 @@ int main(int argc, char** argv) try {
         // landmarks) a short deadline, then fall back to the held result.
         const auto fs = r.mesh && r.mesh_seq == r.frame.seq ? pipe.wait_face(r.frame.seq, kFaceWaitS) : pipe.face();
         const auto at = pipe.attrib();
+        const double inputs_wall = now_s();  // every model result for this frame in hand; judgement starts
         const FaceState face = fs ? fs->value : FaceState{};
         const std::optional<FaceAttrib> attrib = at ? std::optional<FaceAttrib>(at->value.attrib) : std::nullopt;
         const double lat_ms = (tr->done_wall - r.frame.wall) * 1e3;  // frame ready -> landmarks published
@@ -497,6 +501,10 @@ int main(int argc, char** argv) try {
         e2e_lm.add((r.job.done - ready) * 1e3);
         e2e_judged.add((judged_wall - ready) * 1e3);
         e2e_shown.add((shown_wall - ready) * 1e3);
+        if (r.frame.decode_ms >= 0) lat_decode.add(r.frame.decode_ms);
+        lat_rgb.add(r.frame.rgb_ms);
+        lat_judge.add((judged_wall - inputs_wall) * 1e3);
+        lat_output.add((shown_wall - judged_wall) * 1e3);
         // Result age at judgement: how old the input frame of each sample-and-held result is.
         if (fs) age_face.add((judged_wall - fs->frame_wall) * 1e3);
         if (at) age_attr.add((judged_wall - at->frame_wall) * 1e3);
@@ -507,7 +515,10 @@ int main(int argc, char** argv) try {
                 if (st) std::fprintf(timing, "%.3f,%.3f,%.3f,", st->pre_ms, st->infer_ms, st->post_ms);
                 else std::fprintf(timing, ",,,");
             };
-            std::fprintf(timing, "%ld,%.4f,%.3f,%.3f,%.3f,", r.frame.seq, t, ms(r.job.posted), ms(r.job.start), r.job.queue_ms());
+            std::fprintf(timing, "%ld,%.4f,", r.frame.seq, t);
+            if (r.frame.decode_ms >= 0) std::fprintf(timing, "%.3f,", r.frame.decode_ms);
+            else std::fprintf(timing, ",");
+            std::fprintf(timing, "%.3f,%.3f,%.3f,%.3f,", r.frame.rgb_ms, ms(r.job.posted), ms(r.job.start), r.job.queue_ms());
             stage(r.det_times);
             stage(r.lm_times);
             std::fprintf(timing, "%.3f,", ms(r.job.done));
@@ -526,7 +537,8 @@ int main(int argc, char** argv) try {
             } else {
                 std::fprintf(timing, ",,,,,,");
             }
-            std::fprintf(timing, "%.3f,%.3f\n", ms(judged_wall), ms(shown_wall));
+            std::fprintf(timing, "%.3f,%.3f,%.3f,%.3f,%.3f\n", ms(recv_wall), ms(inputs_wall), (judged_wall - inputs_wall) * 1e3,
+                         ms(judged_wall), ms(shown_wall));
         }
 
         if (t - last_log >= 1.0) {
@@ -589,7 +601,8 @@ int main(int argc, char** argv) try {
                 std::fprintf(sf, "%s,%s,%ld,%ld,%.2f,%s,%.3f,%.3f,%.3f,%.3f\n", s.name.c_str(), s.device.c_str(), s.runs, s.skipped,
                              hz, stage, v->run_pct(50), v->run_pct(95), v->run_pct(99), v->run_mean());
     }
-    for (const auto& [name, v] : {std::pair<const char*, const LatencySeries*>{"frame->landmarks", &e2e_lm},
+    for (const auto& [name, v] : {std::pair<const char*, const LatencySeries*>{"decode", &lat_decode}, {"bgr->rgb", &lat_rgb},
+                                  {"judge (cpu)", &lat_judge}, {"draw + output", &lat_output}, {"frame->landmarks", &e2e_lm},
                                   {"frame->judged", &e2e_judged}, {"frame->shown", &e2e_shown},
                                   {"age face (judged)", &age_face}, {"age attrib (judged)", &age_attr}}) {
         std::printf("  %-20s %s\n", name, cell(*v).c_str());

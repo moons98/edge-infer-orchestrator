@@ -153,7 +153,9 @@ bool FrameSource::read(cv::Mat& bgr, double& t) {
         std::vector<uchar> buf(f.size);
         raw_in_.seekg(f.offset);
         if (!raw_in_.read(reinterpret_cast<char*>(buf.data()), f.size)) return false;
+        const double d0 = now_s();
         bgr = cv::imdecode(buf, cv::IMREAD_COLOR);
+        decode_ms_ = (now_s() - d0) * 1e3;
         if (bgr.empty()) return false;
         t = f.t + loop_offset_;
         ++frame_idx_;
@@ -171,14 +173,21 @@ bool FrameSource::read(cv::Mat& bgr, double& t) {
                         static_cast<int>(cap_.get(cv::CAP_PROP_GAIN)), static_cast<int>(cap_.get(cv::CAP_PROP_AUTO_WB)),
                         static_cast<int>(cap_.get(cv::CAP_PROP_AUTOFOCUS)));
         }
+        const double d0 = now_s();
         bgr = cv::imdecode(raw, cv::IMREAD_COLOR);
+        decode_ms_ = (now_s() - d0) * 1e3;
         if (bgr.empty()) return false;
-    } else if (!cap_.read(bgr) || bgr.empty()) {
-        if (!loop_ || live_ || frame_idx_ == 0) return false;
-        // Next pass starts one frame after the last one.
-        cap_.set(cv::CAP_PROP_POS_FRAMES, 0);
-        if (!cap_.read(bgr) || bgr.empty()) return false;
-        loop_offset_ = last_file_t_ + 1.0 / fps_;
+    } else {
+        const double d0 = now_s();
+        if (!cap_.read(bgr) || bgr.empty()) {
+            if (!loop_ || live_ || frame_idx_ == 0) return false;
+            // Next pass starts one frame after the last one.
+            cap_.set(cv::CAP_PROP_POS_FRAMES, 0);
+            if (!cap_.read(bgr) || bgr.empty()) return false;
+            loop_offset_ = last_file_t_ + 1.0 / fps_;
+        }
+        // A file decodes inside read(); a live gst source also waits there for the camera.
+        decode_ms_ = live_ ? -1 : (now_s() - d0) * 1e3;
     }
     if (live_) {
         const double n = now_s();

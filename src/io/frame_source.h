@@ -48,6 +48,9 @@ public:
     long recorded() const { return rec_frames_; }
 
     bool read(cv::Mat& bgr, double& t);
+    // Decode time of the last read() in ms; -1 when it cannot be told apart from waiting for the
+    // frame (live gst / MIPI, where the read blocks until the camera delivers).
+    double last_decode_ms() const { return decode_ms_; }
     bool is_live() const { return live_; }
     int fps() const { return fps_; }  // nominal source rate
     const std::string& description() const { return desc_; }
@@ -56,6 +59,7 @@ private:
     cv::VideoCapture cap_;
     cv::Mat still_;
     bool mjpeg_ = false;  // cap_ returns raw JPEG bytes; decode in read()
+    double decode_ms_ = -1;
     CameraControls controls_;
     bool controls_pending_ = false;  // re-apply once streaming (the stream start resets them)
     void apply_controls();
