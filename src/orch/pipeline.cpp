@@ -11,7 +11,10 @@ namespace dms {
 
 namespace {
 
-// Landmark ROIs are 1.5x the face; face_attrib wants 1.1x around the same center and angle.
+// Landmark ROIs are 1.5x the mesh extent; face_attrib gets 1.1x around the same center and
+// angle. Checked on my_video frontal frames (the ones DmsMonitor uses): 0.9-1.5x all give
+// glasses > 0.7 on 99-100% and no false mask / sunglasses; below 1.0 sunglasses creep up
+// (p90 0.16 at 0.9x), from 1.3x mask does (p90 0.11). Turned / pitched faces fail at any scale.
 constexpr float kAttrRoiScale = 1.1f / 1.5f;
 constexpr int kWarmupRuns = 3;
 
