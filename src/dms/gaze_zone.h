@@ -75,12 +75,14 @@ struct ZoneConfig {
 Zone classify(Angles rel, bool was_on_road, const ZoneConfig& cfg);
 
 // Long distraction (Euro NCAP 3-4 s): off-road time accumulates while the gaze is outside the
-// road zone and resets when it is back on the road. Eyes closed: the timer holds (that is
-// drowsiness, not distraction). No gaze for longer than grace_s while the driver is present
-// (head turned far away, face lost): counts as AWAY.
+// road zone and resets once it has been back on the road for back_hold_s. A shorter stay on the
+// road (one stray gaze frame) only pauses the timer, so it cannot restart a real distraction
+// from zero. Eyes closed: the timer holds (that is drowsiness, not distraction). No gaze for
+// longer than grace_s while the driver is present (head turned far away, face lost): AWAY.
 struct DistractionConfig {
     double alarm_s = 3.5;
     double grace_s = 0.5;
+    double back_hold_s = 0.3;
     ZoneConfig zone;
 };
 
@@ -100,6 +102,7 @@ private:
     Zone zone_ = Zone::UNKNOWN;
     double off_s_ = 0;
     double last_t_ = -1, last_gaze_t_ = -1e9;
+    double road_since_ = -1;  // start of the current stretch on the road (-1: off the road)
 };
 
 }  // namespace dms

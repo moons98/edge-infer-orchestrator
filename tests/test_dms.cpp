@@ -174,6 +174,24 @@ int main() {
         check(n.zone() == Zone::AWAY && n.alarm(), "distraction: face lost while present -> AWAY, alarm");
     }
     {
+        // One stray on-road frame in a real distraction pauses the timer instead of resetting it.
+        DistractionMonitor m;
+        run(0, 1, 30, [&](double t) { m.update(t, Angles{0, 0}, false); });
+        run(1, 3, 30, [&](double t) { m.update(t, Angles{30, 0}, false); });
+        m.update(3.0, Angles{0, 0}, false);
+        check(m.zone() == Zone::ROAD && m.off_road_s() > 1.9, "distraction: one on-road frame keeps the off-road time");
+        run(3.0 + 1 / 30.0, 4.7, 30, [&](double t) { m.update(t, Angles{30, 0}, false); });
+        check(m.alarm(), "distraction: ... and the alarm still comes after 3.5s off the road");
+        // A real look back (>= back_hold_s) resets it.
+        DistractionMonitor n;
+        run(0, 1, 30, [&](double t) { n.update(t, Angles{0, 0}, false); });
+        run(1, 3, 30, [&](double t) { n.update(t, Angles{30, 0}, false); });
+        run(3, 3.4, 30, [&](double t) { n.update(t, Angles{0, 0}, false); });
+        check(n.off_road_s() == 0, "distraction: 0.4s back on the road resets the timer");
+        run(3.4, 5.4, 30, [&](double t) { n.update(t, Angles{30, 0}, false); });
+        check(!n.alarm(), "distraction: 2s + 2s with a real look back in between -> no alarm");
+    }
+    {
         // 10 Hz updates give the same timing.
         DistractionMonitor m;
         run(0, 1, 10, [&](double t) { m.update(t, Angles{0, 0}, false); });

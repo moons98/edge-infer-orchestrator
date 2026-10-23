@@ -79,6 +79,7 @@ std::vector<ConfigEntry> config_entries(AppConfig& c) {
 
     add("distraction/alarm_s", &d.distraction.alarm_s);
     add("distraction/grace_s", &d.distraction.grace_s);
+    add("distraction/back_hold_s", &d.distraction.back_hold_s);
     add("distraction/road_yaw_deg", &d.distraction.zone.yaw_deg);
     add("distraction/road_pitch_deg", &d.distraction.zone.pitch_deg);
     add("distraction/road_yaw_back_deg", &d.distraction.zone.yaw_back_deg);

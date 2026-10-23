@@ -121,6 +121,7 @@ void DistractionMonitor::reset() {
     off_s_ = 0;
     last_t_ = -1;
     last_gaze_t_ = -1e9;
+    road_since_ = -1;
 }
 
 void DistractionMonitor::update(double t, std::optional<Angles> rel, bool eyes_closed) {
@@ -139,8 +140,13 @@ void DistractionMonitor::update(double t, std::optional<Angles> rel, bool eyes_c
         zone_ = Zone::AWAY;
     }  // short gap: keep the last zone
 
-    if (zone_ == Zone::ROAD) off_s_ = 0;
-    else if (zone_ != Zone::UNKNOWN && was_off) off_s_ += dt;
+    if (zone_ == Zone::ROAD) {
+        if (road_since_ < 0) road_since_ = t;
+        if (t - road_since_ >= cfg_.back_hold_s - 1e-6) off_s_ = 0;  // back on the road for good
+    } else {
+        road_since_ = -1;
+        if (zone_ != Zone::UNKNOWN && was_off) off_s_ += dt;
+    }
 }
 
 }  // namespace dms
