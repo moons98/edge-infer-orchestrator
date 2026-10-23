@@ -341,8 +341,12 @@ void Pipeline::run_track(const Frame& f, double posted) {
     if (!tracking) detect(f, r);  // lost: find the face before anything else
 
     // face_attrib takes the same predicted ROI the landmark model is about to use, so the NPU runs
-    // alongside the GPU instead of waiting for this frame's mesh.
-    if (attr_ && roi_ && due(ATTR, t)) {
+    // alongside the GPU instead of waiting for this frame's mesh. Not on a frame with a detector
+    // re-check: the two low-rate models would meet every second and stack up on one frame (on
+    // the NPU both queue ahead of the blendshapes); a frame later is fine for a 2 Hz signal.
+    const bool recheck = tracking && due(DET, t);
+    if (attr_ && roi_ && due(ATTR, t) && recheck) ++attr_deferred_;
+    if (attr_ && roi_ && due(ATTR, t) && !recheck) {
         Roi face = *roi_;
         face.width *= kAttrRoiScale;
         face.height *= kAttrRoiScale;
@@ -385,7 +389,7 @@ void Pipeline::run_track(const Frame& f, double posted) {
     if (!mesh_) attrib_.clear();
 
     // Detector re-check while tracking, after the landmarks so it does not delay them.
-    if (tracking && due(DET, t)) detect(f, r);
+    if (recheck) detect(f, r);
 
     r.frame = f;
     r.det = last_det_;

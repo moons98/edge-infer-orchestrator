@@ -686,6 +686,7 @@ int main(int argc, char** argv) try {
                 gaze_src_n[0], gaze_src_n[1], gaze_src_switches);
     std::printf("  track: found again %ld times, restarted from a detector re-check %ld times\n", pipe.reacquired(),
                 pipe.reseeds());
+    std::printf("  face_attrib moved off a detector re-check frame: %ld times\n", pipe.attr_deferred());
     if (timing) std::fclose(timing);
 
     // Run summary: whole-run percentiles per model and stage, then end to end.

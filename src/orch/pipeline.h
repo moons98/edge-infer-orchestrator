@@ -162,6 +162,7 @@ public:
     std::vector<ModelStat> stats() const;
     long reseeds() const { return reseeds_.load(); }        // track restarted from a re-check
     long reacquired() const { return reacquired_.load(); }  // face found again after losing it
+    long attr_deferred() const { return attr_deferred_.load(); }  // face_attrib moved off a re-check frame
     std::string describe() const;
 
 private:
@@ -196,7 +197,7 @@ private:
     std::optional<FaceDet> last_det_;
     std::optional<cv::Rect2f> last_track_box_;  // mesh extent of the last tracked frame
     double last_track_t_ = -1;
-    std::atomic<long> reseeds_{0}, reacquired_{0};
+    std::atomic<long> reseeds_{0}, reacquired_{0}, attr_deferred_{0};
     std::optional<Roi> roi_;
     std::optional<FaceMesh> mesh_;
     Stamp mesh_from_;            // frame the held mesh came from
