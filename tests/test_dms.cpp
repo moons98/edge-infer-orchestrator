@@ -7,6 +7,7 @@
 
 #include "dms/accessories.h"
 #include "dms/alerts.h"
+#include "dms/display_gaze.h"
 #include "dms/dms_monitor.h"
 #include "dms/eye_select.h"
 #include "dms/gate.h"
@@ -247,6 +248,16 @@ int main() {
         run(8, 9, 30, [&](double t) { m.update(at(t, {55, 30}, {0, 30})); });  // looking up: adas yaw goes off
         check(m.gaze_used() == GazeSelector::Source::BLENDSHAPE && m.distraction().zone() == Zone::UP,
               "fused: adas yaw wrong when looking up -> blendshape, zone UP");
+    }
+    {
+        // Display gaze: carried over a short gap in the direction it was moving, then gone.
+        DisplayGaze d;
+        run(0, 1, 30, [&](double t) { d.update(t, Angles{static_cast<float>(30 * t), 0}, 0, 0, false); });  // 30 deg/s
+        const auto a = d.update(1.0 + 0.1, std::nullopt, 0, 0, false);
+        check(a && a->strength < 1 && a->gaze.yaw > 29 && a->gaze.yaw < 33, "display gaze: a gap is carried over, moving on and fading");
+        check(!d.update(1.0 + 0.4, std::nullopt, 0, 0, false), "display gaze: gone after hold_s");
+        d.update(2.0, Angles{0, 0}, 0, 0, false);
+        check(!d.update(2.0 + 1 / 30.0, Angles{0, 0}, 0, 0, true), "display gaze: hidden at once with the eyes closed");
     }
     {
         // 10 Hz updates give the same timing.

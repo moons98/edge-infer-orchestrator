@@ -24,7 +24,8 @@ struct FrameView {
     std::optional<FaceAttrib> attrib;
     std::optional<Blendshapes> blend;
     std::optional<HeadPose> pose;
-    std::optional<FusedGaze> gaze;
+    std::optional<FusedGaze> gaze;  // the arrow (main decides when to show it)
+    float gaze_strength = 1;        // below 1: carried over a gap, drawn fading
     // Both gaze estimates, drawn in debug only (blue adas, purple blendshape); `gaze` is the judged one.
     std::optional<AdasGaze> adas;
     std::optional<FusedGaze> bs_gaze;

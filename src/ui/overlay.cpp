@@ -308,10 +308,13 @@ void draw_overlay(cv::Mat& img, const FrameView& v) {
                 cv::arrowedLine(img, v.pose->origin, v.pose->axis_tips[i], col[i], 2, cv::LINE_AA, 0, 0.15);
         }
     }
-    // Gaze arrow (hidden while the eyes are closed). Shorter as the gaze points at the camera.
-    if (v.gaze && (!v.dms || v.dms->show_gaze())) {
+    // Gaze arrow (main hides it with the eyes closed). Shorter as the gaze points at the camera;
+    // a carried-over one fades toward gray and thins as it ages.
+    if (v.gaze) {
         const cv::Point2f d = v.gaze->dir2d * 200.f;
-        cv::arrowedLine(img, v.gaze->origin, v.gaze->origin + d, kOrange, 4, cv::LINE_AA, 0, 0.2);
+        const double s = std::clamp(static_cast<double>(v.gaze_strength), 0.0, 1.0);
+        const cv::Scalar c = kOrange * s + kGray * (1 - s);
+        cv::arrowedLine(img, v.gaze->origin, v.gaze->origin + d, c, s >= 1 ? 4 : 2, cv::LINE_AA, 0, 0.2);
     }
     // Both estimates, for comparing them (the orange arrow above is whichever one is judged).
     if (v.debug && (!v.dms || v.dms->show_gaze())) {

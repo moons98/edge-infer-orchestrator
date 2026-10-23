@@ -27,6 +27,7 @@
 #include <opencv2/videoio.hpp>
 
 #include "app/config.h"
+#include "dms/display_gaze.h"
 #include "dms/dms_monitor.h"
 #include "io/capture.h"
 #include "io/frame_source.h"
@@ -307,6 +308,7 @@ int main(int argc, char** argv) try {
     DmsConfig dms_cfg = cfg.dms;
     dms_cfg.fuse_gaze = fused;
     DmsMonitor dms(dms_cfg);
+    DisplayGaze display_gaze;  // the arrow on screen: bridges short gaps, fades out (not judged on)
 
     std::unique_ptr<Recorder> recorder;
     if (!a.out.empty()) recorder = std::make_unique<Recorder>(a.out, src->fps(), lockstep);
@@ -541,8 +543,29 @@ int main(int argc, char** argv) try {
             v.attrib = attrib;
             v.blend = face.blend;
             v.pose = face.pose;
-            // The arrow shows the estimate the judgement used (fused: blendshape while adas is off).
-            v.gaze = fused && dms.gaze_used() == GazeSelector::Source::BLENDSHAPE ? face.bs_gaze : face.gaze;
+            // The arrow shows the estimate the judgement used (fused: blendshape while adas is off),
+            // carried over short gaps and faded out (DisplayGaze); hidden with the eyes closed.
+            {
+                const std::optional<FusedGaze> live =
+                    fused && dms.gaze_used() == GazeSelector::Source::BLENDSHAPE ? face.bs_gaze : face.gaze;
+                const bool closed = dms.eyes().state() == EyeState::CLOSED && dms.eye_note() == DmsMonitor::EyeNote::NONE;
+                const auto shown = display_gaze.update(
+                    t, live ? std::optional<Angles>(Angles{live->yaw, live->pitch}) : std::nullopt, live ? live->origin.x : 0,
+                    live ? live->origin.y : 0, closed || !dms.present());
+                if (shown) {
+                    FusedGaze g = live ? *live : FusedGaze{};
+                    g.valid = true;
+                    g.yaw = shown->gaze.yaw;
+                    g.pitch = shown->gaze.pitch;
+                    g.origin = {shown->x, shown->y};
+                    const float d2r = static_cast<float>(M_PI / 180);
+                    cv::Vec3f d(std::tan(g.yaw * d2r), -std::tan(g.pitch * d2r), -1.f);
+                    d /= static_cast<float>(cv::norm(d));
+                    g.dir2d = {d[0], d[1]};
+                    v.gaze = g;
+                    v.gaze_strength = shown->strength;
+                }
+            }
             v.adas = face.adas;
             v.bs_gaze = face.bs_gaze;
             v.dms = &dms;
