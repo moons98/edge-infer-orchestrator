@@ -56,6 +56,7 @@ struct AppConfig {
     int gate_accept_after = 3;
     double gate_max_gap_s = 0.3;
     float gate_ear_asym = 0.15f;  // both eyes used and their EARs this far apart: no EAR (0 = off)
+    int ear_median_n = 3;         // EAR: median of the last n frames per eye (1 = off)
 
     DmsConfig dms;
     double attrib_max_age_s = 1.5;  // face_attrib result age limit

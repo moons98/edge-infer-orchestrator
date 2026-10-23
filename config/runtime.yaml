@@ -12,7 +12,8 @@ tracking:
   reseed_scale_hi: 1.8      # normal tracking (test videos): distance <= 0.26, scale 1.00..1.29
   assoc_max_age_s: 2       # finding the face again: nearest to a track seen this recently
   attrib_max_age_s: 1.5    # face_attrib result age limit
-filters:                   # One Euro on head pose and gaze (EAR is not filtered)
+filters:                   # One Euro on head pose and gaze; EAR gets a short median instead
+  ear_median_n: 3          # EAR: median of the last n frames per eye (drops 1-frame spikes, keeps blinks)
   head:
     min_cutoff: 0.5
     beta: 0.03

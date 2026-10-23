@@ -88,6 +88,9 @@ struct DistractionConfig {
     double alarm_s = 3.5;
     double grace_s = 0.5;
     double back_hold_s = 0.3;
+    // The zone shown (zone(): screen, CSV) changes only after the new one has held this long, so
+    // the label does not flicker at a zone edge. The timer uses every frame's zone (raw_zone()).
+    double zone_hold_s = 0.2;
     ZoneConfig zone;
 };
 
@@ -96,7 +99,8 @@ public:
     explicit DistractionMonitor(DistractionConfig cfg = {}) : cfg_(cfg) {}
     // rel: gaze minus baseline, or nullopt when there is no gaze.
     void update(double t, std::optional<Angles> rel, bool eyes_closed);
-    Zone zone() const { return zone_; }
+    Zone zone() const { return shown_; }
+    Zone raw_zone() const { return zone_; }
     double off_road_s() const { return off_s_; }
     bool alarm() const { return off_s_ >= cfg_.alarm_s - 1e-6; }
     const DistractionConfig& config() const { return cfg_; }
@@ -108,6 +112,8 @@ private:
     double off_s_ = 0;
     double last_t_ = -1, last_gaze_t_ = -1e9;
     double road_since_ = -1;  // start of the current stretch on the road (-1: off the road)
+    Zone shown_ = Zone::UNKNOWN, shown_cand_ = Zone::UNKNOWN;
+    double shown_cand_since_ = -1;
 };
 
 }  // namespace dms

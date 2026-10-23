@@ -29,6 +29,7 @@
 #include "app/config.h"
 #include "dms/display_gaze.h"
 #include "dms/dms_monitor.h"
+#include "dms/recent_median.h"
 #include "io/capture.h"
 #include "io/frame_source.h"
 #include "io/mjpeg_server.h"
@@ -309,6 +310,7 @@ int main(int argc, char** argv) try {
     dms_cfg.fuse_gaze = fused;
     DmsMonitor dms(dms_cfg);
     DisplayGaze display_gaze;  // the arrow on screen: bridges short gaps, fades out (not judged on)
+    RecentMedian ear_med[2] = {RecentMedian(cfg.ear_median_n), RecentMedian(cfg.ear_median_n)};
 
     std::unique_ptr<Recorder> recorder;
     if (!a.out.empty()) recorder = std::make_unique<Recorder>(a.out, src->fps(), lockstep);
@@ -428,6 +430,12 @@ int main(int argc, char** argv) try {
             gate_bs += !face.bs_gaze_ok;
             gate_adas += !face.adas_ok;
             gate_ear += ear_asym;
+        }
+        // Per-eye median of the last frames: a one-frame lid misread does not reach the eye state.
+        {
+            const auto l = ear_med[0].update(t, ear ? std::optional<float>((*ear)[0]) : std::nullopt);
+            const auto r = ear_med[1].update(t, ear ? std::optional<float>((*ear)[1]) : std::nullopt);
+            if (ear) ear = std::array<float, 2>{*l, *r};
         }
         // EAR of the eyes this frame's head yaw allows (the far eye is foreshortened when turned);
         // without this frame's head pose the choice is unknown, so no EAR either.

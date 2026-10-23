@@ -15,6 +15,7 @@
 #include "dms/one_euro.h"
 #include "dms/gaze_zone.h"
 #include "dms/presence.h"
+#include "dms/recent_median.h"
 
 using namespace dms;
 
@@ -182,7 +183,7 @@ int main() {
         run(0, 1, 30, [&](double t) { m.update(t, Angles{0, 0}, false); });
         run(1, 3, 30, [&](double t) { m.update(t, Angles{30, 0}, false); });
         m.update(3.0, Angles{0, 0}, false);
-        check(m.zone() == Zone::ROAD && m.off_road_s() > 1.9, "distraction: one on-road frame keeps the off-road time");
+        check(m.raw_zone() == Zone::ROAD && m.off_road_s() > 1.9, "distraction: one on-road frame keeps the off-road time");
         run(3.0 + 1 / 30.0, 4.7, 30, [&](double t) { m.update(t, Angles{30, 0}, false); });
         check(m.alarm(), "distraction: ... and the alarm still comes after 3.5s off the road");
         // A real look back (>= back_hold_s) resets it.
@@ -258,6 +259,32 @@ int main() {
         check(!d.update(1.0 + 0.4, std::nullopt, 0, 0, false), "display gaze: gone after hold_s");
         d.update(2.0, Angles{0, 0}, 0, 0, false);
         check(!d.update(2.0 + 1 / 30.0, Angles{0, 0}, 0, 0, true), "display gaze: hidden at once with the eyes closed");
+    }
+    {
+        // EAR median of 3: a one-frame spike goes, a 2-frame blink stays (one frame later).
+        RecentMedian m;
+        std::vector<float> in = {0.3f, 0.3f, 0.1f, 0.3f, 0.3f, 0.1f, 0.1f, 0.3f, 0.3f, 0.3f}, out;
+        for (size_t i = 0; i < in.size(); ++i) out.push_back(*m.update(i / 30.0, in[i]));
+        check(out[2] == 0.3f && out[3] == 0.3f, "ear median: a one-frame dip is dropped");
+        check(out[6] == 0.1f && out[7] == 0.1f && out[8] == 0.3f, "ear median: a two-frame blink stays two frames");
+        check(!m.update(1.0, std::nullopt), "ear median: a missing value stays missing");
+    }
+    {
+        // Accessories: averaged probability, so one stray result does not even start the hold.
+        AccessoryMonitor a;
+        run(0, 3, 30, [&](double t) { a.update(t, AccessoryProbs{0.95f, 0, 0}); });
+        check(a.worn(AccessoryMonitor::GLASSES), "accessories: glasses on");
+        a.update(3.0, AccessoryProbs{0.0f, 0, 0});
+        check(a.probability(AccessoryMonitor::GLASSES) > 0.9f, "accessories: one 0.0 result barely moves the average");
+    }
+    {
+        // Shown zone: a 0.1 s visit elsewhere does not change it; the timer still counts.
+        DistractionMonitor m;
+        run(0, 1, 30, [&](double t) { m.update(t, Angles{0, 0}, false); });
+        run(1, 1.1, 30, [&](double t) { m.update(t, Angles{0, -30}, false); });
+        check(m.zone() == Zone::ROAD && m.raw_zone() == Zone::DOWN, "zone: a 0.1s dip is not shown");
+        run(1.1, 1.5, 30, [&](double t) { m.update(t, Angles{0, -30}, false); });
+        check(m.zone() == Zone::DOWN, "zone: shown after holding 0.2s");
     }
     {
         // 10 Hz updates give the same timing.

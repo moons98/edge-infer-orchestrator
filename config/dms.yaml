@@ -27,6 +27,7 @@ distraction:
   alarm_s: 3.5             # off the road this long -> DISTRACTED (Euro NCAP 3-4 s)
   grace_s: 0.5             # no gaze longer than this while present = AWAY
   back_hold_s: 0.3         # back on the road this long resets the timer (shorter = a pause)
+  zone_hold_s: 0.2         # the zone on screen / in the CSV changes after holding this long
   road_yaw_deg: 20         # road zone around the baseline
   road_pitch_deg: 15
   road_yaw_back_deg: 16    # coming back in needs the smaller box
@@ -35,6 +36,7 @@ accessories:
   on: 0.7                  # face_attrib probability above -> worn
   off: 0.4                 # below -> not worn
   hold_s: 1                # must hold this long before the icon changes
+  smooth_s: 1              # probabilities averaged with this time constant first
   max_yaw_deg: 25          # face_attrib only trusted on a face this close to the baseline
   max_pitch_deg: 15
 alerts:

@@ -128,6 +128,8 @@ void DistractionMonitor::reset() {
     last_t_ = -1;
     last_gaze_t_ = -1e9;
     road_since_ = -1;
+    shown_ = shown_cand_ = Zone::UNKNOWN;
+    shown_cand_since_ = -1;
 }
 
 void DistractionMonitor::update(double t, std::optional<Angles> rel, bool eyes_closed) {
@@ -135,7 +137,7 @@ void DistractionMonitor::update(double t, std::optional<Angles> rel, bool eyes_c
     constexpr double kMaxDt = 0.5;
     const double dt = last_t_ < 0 ? 0 : std::min(kMaxDt, t - last_t_);
     last_t_ = t;
-    if (eyes_closed) return;  // hold zone and timer
+    if (eyes_closed) return;  // hold zone and timer (and the shown zone)
 
     // Off-road time counts from the first off-road frame: the interval before it was on the road.
     const bool was_off = zone_ != Zone::ROAD && zone_ != Zone::UNKNOWN;
@@ -145,6 +147,14 @@ void DistractionMonitor::update(double t, std::optional<Angles> rel, bool eyes_c
     } else if (t - last_gaze_t_ > cfg_.grace_s + 1e-6) {  // slack: see eye_state.cpp kEps
         zone_ = Zone::AWAY;
     }  // short gap: keep the last zone
+
+    // Shown zone: follows the frame zone once it has held for zone_hold_s.
+    if (zone_ == shown_) {
+        shown_cand_ = shown_;
+    } else {
+        if (zone_ != shown_cand_) shown_cand_ = zone_, shown_cand_since_ = t;
+        if (t - shown_cand_since_ >= cfg_.zone_hold_s - 1e-6) shown_ = zone_;
+    }
 
     if (zone_ == Zone::ROAD) {
         if (road_since_ < 0) road_since_ = t;

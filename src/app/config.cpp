@@ -65,6 +65,7 @@ std::vector<ConfigEntry> config_entries(AppConfig& c) {
     add("gating/accept_after", &c.gate_accept_after);
     add("gating/max_gap_s", &c.gate_max_gap_s);
     add("gating/ear_asym", &c.gate_ear_asym);
+    add("filters/ear_median_n", &c.ear_median_n);
     add("gaze_fusion/max_diff_deg", &c.dms.gaze_select.max_diff_deg);
     add("gaze_fusion/hold_s", &c.dms.gaze_select.hold_s);
 
@@ -94,6 +95,7 @@ std::vector<ConfigEntry> config_entries(AppConfig& c) {
     add("distraction/alarm_s", &d.distraction.alarm_s);
     add("distraction/grace_s", &d.distraction.grace_s);
     add("distraction/back_hold_s", &d.distraction.back_hold_s);
+    add("distraction/zone_hold_s", &d.distraction.zone_hold_s);
     add("distraction/road_yaw_deg", &d.distraction.zone.yaw_deg);
     add("distraction/road_pitch_deg", &d.distraction.zone.pitch_deg);
     add("distraction/road_yaw_back_deg", &d.distraction.zone.yaw_back_deg);
@@ -102,6 +104,7 @@ std::vector<ConfigEntry> config_entries(AppConfig& c) {
     add("accessories/on", &d.accessory.on);
     add("accessories/off", &d.accessory.off);
     add("accessories/hold_s", &d.accessory.hold_s);
+    add("accessories/smooth_s", &d.accessory.smooth_s);
     add("accessories/max_yaw_deg", &d.attrib_max_yaw_deg);
     add("accessories/max_pitch_deg", &d.attrib_max_pitch_deg);
 
