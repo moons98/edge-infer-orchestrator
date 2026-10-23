@@ -224,8 +224,8 @@ void perf_panel(cv::Mat& img, const FrameView& v) {
         text(img, buf, {box.x + 10, y}, kWhite, 0.45);
     }
     y += 26;
-    std::snprintf(buf, sizeof(buf), "display %.1f fps  frame->landmarks %.1f ms  drop cap %ld pipe %ld", v.display_fps,
-                  v.e2e_ms, v.drop_capture, v.drop_pipeline);
+    std::snprintf(buf, sizeof(buf), "display %.1f fps  frame->landmarks %.1f ms  drop %ld  miss %ld", v.display_fps,
+                  v.e2e_ms, v.dropped, v.face_missed);
     text(img, buf, {box.x + 10, y}, kCyan, 0.45);
 }
 

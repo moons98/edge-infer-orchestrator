@@ -28,8 +28,8 @@ struct PipelineConfig {
     double lm_hz = 30;  // nominal (= source fps), only for the stats panel
     // true : every submitted frame runs to completion before submit() returns (files: same
     //        result on every run). Devices still overlap inside a frame.
-    // false: submit() never waits; a frame is skipped when the landmark worker is still busy,
-    //        and later stages are skipped when their worker is busy (live camera).
+    // false: the track stage takes the newest frame itself whenever it is free (start_pull);
+    //        later stages are skipped when their worker is busy (live camera).
     bool lockstep = false;
     // Thread placement per worker ("CPU", "GPU", "NPU"), applied before the models load so the
     // threads a delegate starts (XNNPACK pool, ...) inherit it.
@@ -66,6 +66,7 @@ struct TrackResult {
 // filtered (the head-pose axes drawn on the image stay raw); raw_* keep the unfiltered values.
 struct FaceState {
     std::optional<Blendshapes> blend;  // held between blendshape runs
+    long blend_seq = -1;               // frame the blendshapes came from (gaze only when = this mesh's)
     std::optional<HeadPose> pose;
     std::optional<FusedGaze> gaze;
     EyeUse eye_use = EyeUse::BOTH;  // which eyes this frame's head yaw allows (EAR and eyeLook)
@@ -83,7 +84,7 @@ struct AttribResult {
 
 // Device workers and the per-frame flow between them:
 //
-//   submit(frame) -> [landmark worker] BlazeFace (only when lost) -> landmark -> BlazeFace re-check
+//   frame -> [landmark worker] BlazeFace (only when lost) -> landmark -> BlazeFace re-check
 //                         |                                (det_hz) -> track mailbox
 //                         |   '-> [CPU worker] blendshape (bs_hz) -> PnP -> gaze -> face mailbox
 //                         '-> [attr worker] face_attrib (attr_hz), on the ROI predicted from the
@@ -100,7 +101,15 @@ public:
     Pipeline(const PipelineConfig& cfg, Trace* trace);
     ~Pipeline();
 
-    bool submit(const Frame& f);  // false: dropped (landmark worker busy)
+    // Lockstep (files): run one frame through every stage; returns when all of them are done.
+    void submit(const Frame& f);
+    // Live: the track stage pulls frames. `take` hands over the newest waiting frame (never
+    // blocks); frame_ready() is called whenever one arrives. Whenever the track stage finishes a
+    // frame it takes the next one at once, so a frame that arrives while it is busy waits in the
+    // source's one-frame slot (replaced if a newer one comes) instead of being turned away.
+    void start_pull(std::function<bool(Frame&)> take);
+    void frame_ready();
+    void stop_pull();  // no more take() calls once this returns
     // Wait (at most timeout_s) until the track / face result for `seq` or a later one is published.
     std::optional<Stamped<TrackResult>> wait_track(long seq, double timeout_s);
     std::optional<Stamped<FaceState>> wait_face(long seq, double timeout_s);
@@ -110,7 +119,6 @@ public:
     std::optional<Stamped<AttribResult>> attrib() const { return attrib_.get(); }
 
     std::vector<ModelStat> stats() const;
-    long dropped() const;
     std::string describe() const;
 
 private:
@@ -121,6 +129,7 @@ private:
     void record(Slot s, double t, const StageTimes& st, double queue_ms);
     void publish_track(TrackResult r, const Frame& f);
     void run_track(const Frame& f, double posted);                    // landmark worker
+    void pull_track();                                                // landmark worker
     void detect(const Frame& f, TrackResult& r);                      // landmark worker
     void run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Size frame, double posted);  // CPU worker
     void run_attrib(Roi face, const Frame& f, double posted);         // attr worker
@@ -146,6 +155,7 @@ private:
     bool face_cleared_ = false;  // CPU stage already told there is no face
     // Held blendshapes and the eye choice, touched only on the CPU worker.
     std::optional<Blendshapes> blend_;
+    long blend_seq_ = -1;
     EyeSelector eye_sel_;
     OneEuro f_head_yaw_, f_head_pitch_, f_head_roll_, f_gaze_yaw_, f_gaze_pitch_;
 
@@ -161,7 +171,11 @@ private:
 
     mutable std::mutex stats_mu_;
     std::vector<ModelStat> stats_;
-    long dropped_ = 0;
+
+    // Live input (start_pull): at most one pull job is queued or running on the landmark worker.
+    std::mutex pull_mu_;
+    std::function<bool(Frame&)> take_;
+    bool pull_scheduled_ = false;
 };
 
 }  // namespace dms

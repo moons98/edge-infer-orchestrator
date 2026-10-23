@@ -46,7 +46,6 @@ std::vector<ConfigEntry> config_entries(AppConfig& c) {
     add("threads/realtime_priority", &c.realtime_priority);
     add("threads/cache_dir", &c.cache_dir);
     add("tracking/mesh_hold_s", &c.mesh_hold_s);
-    add("tracking/face_max_age_s", &c.face_max_age_s);
     add("tracking/attrib_max_age_s", &c.attrib_max_age_s);
     add("filters/head/min_cutoff", &c.filter_head.min_cutoff);
     add("filters/head/beta", &c.filter_head.beta);

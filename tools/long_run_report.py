@@ -50,9 +50,12 @@ def main():
               f"{pct(e['shown'], 50):6.1f}/{pct(e['shown'], 99):6.1f} {mx('cpu_c'):6.1f} {mx('gpu_c'):6.1f} {mx('npu_c'):6.1f} "
               f"{mn('cpu4_mhz'):9.0f} {mn('cpu7_mhz'):9.0f} {mn('gpu_mhz'):8.0f} {mx('rss_mb'):7.0f}")
 
-    done = re.search(r"done: (\d+) frames shown in ([\d.]+)s \(([\d.]+) fps\).*dropped capture (\d+) pipeline (\d+)", log)
+    done = re.search(r"done: (\d+) frames shown in ([\d.]+)s \(([\d.]+) fps\).*dropped (\d+)", log)
     if done:
-        print(f"\nframes {done[1]} in {done[2]} s ({done[3]} fps), dropped capture {done[4]} pipeline {done[5]}")
+        print(f"\nframes {done[1]} in {done[2]} s ({done[3]} fps), dropped {done[4]}")
+    for line in log.splitlines():
+        if "tracked frames" in line or "from the same frame" in line:
+            print(line.strip())
     rss = [(int(r["s"]), float(r["rss_mb"])) for r in sysrows if float(r["rss_mb"]) > 0]
     warm = [v for s, v in rss if s >= 60]
     if warm:

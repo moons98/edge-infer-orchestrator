@@ -44,7 +44,6 @@ struct AppConfig {
     OneEuroConfig filter_head{0.5, 0.03}, filter_gaze{0.5, 0.01};
 
     DmsConfig dms;
-    double face_max_age_s = 0.2;    // head pose / gaze older than this are not judged
     double attrib_max_age_s = 1.5;  // face_attrib result age limit
 };
 

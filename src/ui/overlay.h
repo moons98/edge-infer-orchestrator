@@ -30,7 +30,8 @@ struct FrameView {
 
     // Performance footer.
     double display_fps = 0, e2e_ms = 0;
-    long drop_capture = 0, drop_pipeline = 0;
+    long dropped = 0;      // frames replaced before the track stage took them
+    long face_missed = 0;  // frames judged without their head pose / gaze (CPU stage late)
 
     // What to draw. Demo: state panel, accessory icons, alert banner, face box, gaze arrow.
     // Debug adds the mesh, ROI, head-pose axes and raw numbers.

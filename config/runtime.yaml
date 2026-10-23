@@ -7,7 +7,6 @@ threads:
   cache_dir: "cache"       # compiled delegate graphs; "" = compile on every start (2.4 s vs 0.3 s)
 tracking:
   mesh_hold_s: 0.3         # keep showing the last mesh this long after losing the face
-  face_max_age_s: 0.2      # head pose / gaze older than this are not judged
   attrib_max_age_s: 1.5    # face_attrib result age limit
 filters:                   # One Euro on head pose and gaze (EAR is not filtered)
   head:

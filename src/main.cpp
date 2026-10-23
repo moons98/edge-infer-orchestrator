@@ -1,15 +1,17 @@
-// DMS demo: capture thread -> device workers (orch/pipeline.h) -> this thread.
+// DMS demo: capture thread -> stages on the device workers (orch/pipeline.h) -> this thread.
 //
-//   capture thread   : decode, keep the newest frame
-//   GPU worker       : BlazeFace (lost / det_hz) -> landmark v2 (every frame, tracking)
-//   CPU worker       : blendshapes (bs_hz) -> PnP head pose -> gaze
-//   NPU worker       : face_attrib (attr_hz)
-//   main thread      : eye state machine, overlay, display / recording, logs
+//   capture      : decode, keep the newest frame in a one-frame slot
+//   track stage  : takes the newest frame whenever free: BlazeFace (lost / det_hz) -> landmark v2,
+//                  then hands the mesh on. Runs on the worker of the landmark's device.
+//   face stage   : blendshapes (bs_hz) -> PnP head pose -> gaze (CPU worker)
+//   attrib stage : face_attrib (attr_hz), alongside the landmarks
+//   main thread  : results of the same frame -> judgement, overlay, display / recording, logs
 //
-// Each stage publishes its latest result; the main thread reads whatever is newest.
+// Which device worker runs each model comes from models.yaml. Each stage publishes its latest
+// result tagged with its frame; this thread judges a frame only with results of that frame
+// (face_attrib, a slow signal, within an age limit).
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -18,7 +20,6 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <thread>
 
 #include <opencv2/highgui.hpp>
 #include <opencv2/imgproc.hpp>
@@ -172,7 +173,7 @@ constexpr double kFaceWaitS = 0.015;
 //   saturated by stress-ng: 12.5/23.7 -> 5.5/13.2, blendshapes p99 187 -> 3.1 ms).
 //   Moving display/output to the A55s makes overlay + encode 105 ms (9 fps), so it stays big.
 struct Layout {
-    Placement main, capture, feeder;  // main = display / output / logs
+    Placement main, capture;  // main = display / output / logs
     std::map<std::string, Placement> workers;
 };
 
@@ -185,11 +186,10 @@ Layout make_layout(const std::string& name, bool rt) {
         throw std::invalid_argument("unknown --layout " + name);
     }
     if (rt) {
+        // Below the workers: capture wakes the track stage and goes straight on to decode the next
+        // frame; a worker that has to wait out that decode loses the time it saves (measured with
+        // the old feeder thread: frame ready -> submitted 4.5 ms p50 at normal priority).
         l.capture.rt_prio = 1;
-        // Above capture: capture wakes the feeder and goes straight on to decode the next frame on
-        // the same core; a normal-priority feeder then waited out that decode (frame ready ->
-        // submitted 4.5 ms p50, 7.3 ms p95). The feeder only hands the frame over.
-        l.feeder.rt_prio = 2;
         l.workers["CPU"].rt_prio = 2;
         l.workers["GPU"].rt_prio = 3;  // landmark feeds everything else
         l.workers["NPU"].rt_prio = 3;
@@ -266,7 +266,16 @@ int main(int argc, char** argv) try {
     Pipeline pipe(pc, &trace);
     std::printf("models loaded in %.1fs\n%s", now_s() - t_load, pipe.describe().c_str());
 
-    CaptureThread cap(std::move(source), a.realtime, layout.capture);
+    // Files without --realtime: this thread takes each frame and runs it through (lockstep).
+    // Live: the track stage takes the newest frame itself whenever it is free, so slow drawing /
+    // encoding here never holds up inference; this thread shows whatever it finished last.
+    CaptureThread cap(std::move(source), a.realtime, layout.capture,
+                      lockstep ? std::function<void()>() : [&pipe] { pipe.frame_ready(); });
+    struct StopPull {  // before `cap` goes away (also on an exception): no more takes from it
+        Pipeline& p;
+        ~StopPull() { p.stop_pull(); }
+    } stop_pull{pipe};
+    if (!lockstep) pipe.start_pull([&cap](Frame& f) { return cap.try_next(f); });
     const FrameSource* src = &cap.source();
 
     DmsMonitor dms(cfg.dms);
@@ -310,24 +319,9 @@ int main(int argc, char** argv) try {
 
     Frame frame;
     double fps = 0, last_log = -1, lat_ema = 0, first_t = 0, last_t = 0;
-    long frames = 0, last_seq = -1, face_checked = 0, face_mismatch = 0;
+    long frames = 0, last_seq = -1, face_checked = 0, face_missed = 0;
     const double wall0 = now_s();
     double prev_wall = wall0;
-
-    // Live: a feeder thread hands frames to the pipeline, so slow drawing / encoding here never
-    // holds up inference; this thread shows whatever the landmark worker finished last.
-    // Lockstep (files): one frame at a time on this thread, every frame shown.
-    std::atomic<bool> feeding_done{false};
-    std::thread feeder;
-    if (!lockstep)
-        feeder = std::thread([&] {
-            name_this_thread("feeder");
-            if (const std::string err = apply_to_this_thread(layout.feeder); !err.empty())
-                std::printf("feeder placement: %s\n", err.c_str());
-            Frame f;
-            while (cap.next(f)) pipe.submit(f);
-            feeding_done = true;
-        });
 
     double calib_restart_t = -10;
     bool calib_ready = false;
@@ -342,7 +336,7 @@ int main(int argc, char** argv) try {
         } else {
             tr = pipe.wait_track(last_seq + 1, 0.1);
             if (!tr || tr->seq <= last_seq) {
-                if (feeding_done && ++idle_after_done > 3) break;  // let the last jobs finish
+                if (cap.done() && ++idle_after_done > 3) break;  // let the last jobs finish
                 continue;
             }
         }
@@ -355,19 +349,24 @@ int main(int argc, char** argv) try {
         if (frames == 0) first_t = t;
         last_t = t;
         cv::Mat& bgr = r.frame.bgr;
-        // Draw head pose / gaze from the mesh being shown: give the CPU stage (a few ms after the
-        // landmarks) a short deadline, then fall back to the held result.
-        const auto fs = r.mesh && r.mesh_seq == r.frame.seq ? pipe.wait_face(r.frame.seq, kFaceWaitS) : pipe.face();
+        // Results of this very frame only. The landmarks are (mesh_fresh), unless the face was lost
+        // and the last mesh is held for drawing; head pose / gaze / eye choice come from the CPU
+        // stage a few ms later, so it gets a short deadline. A result from another frame is not
+        // used at all: that frame is judged without it (the judgement holds its state over short
+        // gaps) and counted as a miss. face_attrib is the exception: 2 Hz, a slow signal, judged
+        // while younger than attrib_max_age_s.
+        const bool mesh_fresh = r.mesh && r.mesh_seq == r.frame.seq;
+        const auto fs = mesh_fresh ? pipe.wait_face(r.frame.seq, kFaceWaitS) : std::nullopt;
+        const bool face_ok = fs && fs->seq == r.frame.seq;
         const auto at = pipe.attrib();
         const double inputs_wall = now_s();  // every model result for this frame in hand; judgement starts
-        const FaceState face = fs ? fs->value : FaceState{};
+        const FaceState face = face_ok ? fs->value : FaceState{};
         const std::optional<FaceAttrib> attrib = at ? std::optional<FaceAttrib>(at->value.attrib) : std::nullopt;
         const double lat_ms = (tr->done_wall - r.frame.wall) * 1e3;  // frame ready -> landmarks published
         lat_ema = frames == 0 ? lat_ms : 0.9 * lat_ema + 0.1 * lat_ms;
-        // Head pose / gaze must come from the mesh being shown; in lockstep always, live may lag.
-        if (r.mesh && fs && fs->value.pose) {
+        if (mesh_fresh) {
             ++face_checked;
-            if (fs->seq != r.mesh_seq) ++face_mismatch;
+            if (!face_ok) ++face_missed;
         }
 
         std::optional<std::array<float, 2>> ear;
@@ -375,24 +374,20 @@ int main(int argc, char** argv) try {
         DmsInput din;
         din.t = t;
         din.face = r.mesh.has_value();
-        // Only fresh signals: a mesh held after losing the face gives no EAR (the eye state's own
-        // grace covers the gap), and stale head pose / gaze / face_attrib results are dropped.
-        const bool mesh_fresh = r.mesh && r.mesh_seq == r.frame.seq;
-        const bool face_valid = fs && t - fs->frame_t <= cfg.face_max_age_s;
+        // A held mesh gives no EAR (the eye state's own grace covers the gap).
         if (!mesh_fresh) ear.reset();
-        // EAR of the eyes the head yaw allows (the far eye is foreshortened when turned).
-        if (ear && face_valid && fs->seq == r.mesh_seq) {
+        // EAR of the eyes this frame's head yaw allows (the far eye is foreshortened when turned);
+        // without this frame's head pose the choice is unknown, so no EAR either.
+        if (ear && face_ok) {
             switch (face.eye_use) {
                 case EyeUse::BOTH: din.ear = ((*ear)[0] + (*ear)[1]) / 2; break;
                 case EyeUse::IMG_LEFT: din.ear = (*ear)[0]; break;
                 case EyeUse::IMG_RIGHT: din.ear = (*ear)[1]; break;
                 case EyeUse::NONE: break;
             }
-        } else if (ear) {
-            din.ear = ((*ear)[0] + (*ear)[1]) / 2;  // no head pose for this mesh yet
         }
-        if (face_valid && face.gaze) din.gaze = Angles{face.gaze->yaw, face.gaze->pitch};
-        if (face_valid && face.pose) din.head = Angles{face.pose->yaw, face.pose->pitch};
+        if (face.gaze) din.gaze = Angles{face.gaze->yaw, face.gaze->pitch};
+        if (face.pose) din.head = Angles{face.pose->yaw, face.pose->pitch};
         if (attrib && t - at->frame_t <= cfg.attrib_max_age_s)
             din.attrib = AccessoryProbs{attrib->glasses, attrib->sunglasses, attrib->mask};
         for (const auto& e : dms.update(din))
@@ -458,8 +453,8 @@ int main(int argc, char** argv) try {
             v.t = t;
             v.display_fps = fps;
             v.e2e_ms = lat_ema;
-            v.drop_capture = cap.dropped();
-            v.drop_pipeline = pipe.dropped();
+            v.dropped = cap.dropped();
+            v.face_missed = face_missed;
             v.debug = show_debug;
             v.perf = show_perf;
             v.det = r.det;
@@ -543,9 +538,9 @@ int main(int argc, char** argv) try {
 
         if (t - last_log >= 1.0) {
             last_log = t;
-            std::printf("t=%6.1f %4.1ffps drop %ld/%ld | e2e p50/p99 lm %.1f/%.1f judged %.1f/%.1f shown %.1f/%.1f ms"
+            std::printf("t=%6.1f %4.1ffps drop %ld miss %ld | e2e p50/p99 lm %.1f/%.1f judged %.1f/%.1f shown %.1f/%.1f ms"
                         " | age face %.0f attr %.0f ms |",
-                        t, fps, cap.dropped(), pipe.dropped(), e2e_lm.window_pct(50), e2e_lm.window_pct(99),
+                        t, fps, cap.dropped(), face_missed, e2e_lm.window_pct(50), e2e_lm.window_pct(99),
                         e2e_judged.window_pct(50), e2e_judged.window_pct(99), e2e_shown.window_pct(50), e2e_shown.window_pct(99),
                         age_face.window_pct(50), age_attr.window_pct(50));
             for (const auto& s : stats)
@@ -559,7 +554,6 @@ int main(int argc, char** argv) try {
     }
 
     cap.stop();
-    if (feeder.joinable()) feeder.join();
     if (recorder) {
         const long skipped = recorder->skipped();
         recorder.reset();  // flush
@@ -570,9 +564,17 @@ int main(int argc, char** argv) try {
     if (csv) std::fclose(csv);
     if (!a.record.empty()) std::printf("raw recording %s: %ld frames\n", a.record.c_str(), cap.source().recorded());
     const double wall = now_s() - wall0;
-    std::printf("done: %ld frames shown in %.1fs (%.1f fps), captured %ld (%.1f fps), dropped capture %ld pipeline %ld\n",
-                frames, wall, frames / wall, cap.captured(), cap.captured() / wall, cap.dropped(), pipe.dropped());
-    std::printf("  head pose from the shown mesh: %ld/%ld frames\n", face_checked - face_mismatch, face_checked);
+    std::printf("done: %ld frames shown in %.1fs (%.1f fps), captured %ld (%.1f fps), dropped %ld (replaced before the track stage took them)\n",
+                frames, wall, frames / wall, cap.captured(), cap.captured() / wall, cap.dropped());
+    // A frame can be tracked and still not judged: this thread found a newer track result
+    // already published (it was busy drawing / encoding). The judgement runs on timestamps, so
+    // that only thins it out.
+    long tracked = 0;
+    for (const auto& s : pipe.stats())
+        if (s.name == "landmark") tracked = s.runs;
+    std::printf("  judged %ld of %ld tracked frames\n", frames, tracked);
+    std::printf("  head pose / gaze from the same frame: %ld/%ld frames (others judged without them)\n",
+                face_checked - face_missed, face_checked);
     if (timing) std::fclose(timing);
 
     // Run summary: whole-run percentiles per model and stage, then end to end.

@@ -6,8 +6,12 @@
 
 namespace dms {
 
-CaptureThread::CaptureThread(std::unique_ptr<FrameSource> src, bool realtime, Placement place)
-    : src_(std::move(src)), latest_only_(src_->is_live() || realtime), pace_(realtime && !src_->is_live()), place_(std::move(place)) {
+CaptureThread::CaptureThread(std::unique_ptr<FrameSource> src, bool realtime, Placement place, std::function<void()> on_frame)
+    : src_(std::move(src)),
+      latest_only_(src_->is_live() || realtime),
+      pace_(realtime && !src_->is_live()),
+      place_(std::move(place)),
+      on_frame_(std::move(on_frame)) {
     th_ = std::thread(&CaptureThread::run, this);
 }
 
@@ -50,10 +54,14 @@ void CaptureThread::run() {
         ++captured_;
         lk.unlock();
         cv_.notify_all();
+        if (on_frame_) on_frame_();
     }
-    std::lock_guard<std::mutex> lk(mu_);
-    eof_ = true;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        eof_ = true;
+    }
     cv_.notify_all();
+    if (on_frame_) on_frame_();  // a consumer waiting for frames learns there are no more
 }
 
 bool CaptureThread::next(Frame& out) {
@@ -65,6 +73,21 @@ bool CaptureThread::next(Frame& out) {
     lk.unlock();
     cv_.notify_all();  // file mode: let the reader decode the next frame
     return true;
+}
+
+bool CaptureThread::try_next(Frame& out) {
+    std::unique_lock<std::mutex> lk(mu_);
+    if (!has_) return false;
+    out = std::move(slot_);
+    has_ = false;
+    lk.unlock();
+    cv_.notify_all();
+    return true;
+}
+
+bool CaptureThread::done() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return eof_ && !has_;
 }
 
 std::string CaptureThread::place_error() const {

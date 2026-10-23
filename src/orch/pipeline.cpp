@@ -138,11 +138,6 @@ std::vector<ModelStat> Pipeline::stats() const {
     return stats_;
 }
 
-long Pipeline::dropped() const {
-    std::lock_guard<std::mutex> lk(stats_mu_);
-    return dropped_;
-}
-
 std::string Pipeline::describe() const {
     std::ostringstream o;
     auto line = [&](const char* model, Device d, const Worker* w, Slot s) {
@@ -171,19 +166,51 @@ bool Pipeline::dispatch(Worker& w, Slot slot, std::function<void()> job) {
     return false;
 }
 
-bool Pipeline::submit(const Frame& f) {
-    if (cfg_.lockstep) {
-        lm_w_->post([this, f, posted = Trace::now()] { run_track(f, posted); });
-        // The track job fans out to the CPU / attr workers before it finishes, and those may call
-        // back into another worker; two passes over all workers covers that depth.
-        for (int pass = 0; pass < 2; ++pass)
-            for (auto& kv : workers_) kv.second->wait_idle();
-        return true;
+void Pipeline::submit(const Frame& f) {
+    lm_w_->post([this, f, posted = Trace::now()] { run_track(f, posted); });
+    // The track job fans out to the CPU / attr workers before it finishes, and those may call
+    // back into another worker; two passes over all workers covers that depth.
+    for (int pass = 0; pass < 2; ++pass)
+        for (auto& kv : workers_) kv.second->wait_idle();
+}
+
+void Pipeline::start_pull(std::function<bool(Frame&)> take) {
+    {
+        std::lock_guard<std::mutex> lk(pull_mu_);
+        take_ = std::move(take);
     }
-    if (lm_w_->try_post([this, f, posted = Trace::now()] { run_track(f, posted); })) return true;
-    std::lock_guard<std::mutex> lk(stats_mu_);
-    ++dropped_;
-    return false;
+    frame_ready();  // a frame may have arrived before this
+}
+
+void Pipeline::frame_ready() {
+    std::lock_guard<std::mutex> lk(pull_mu_);
+    if (!take_ || pull_scheduled_) return;  // the running pull job takes it when it is done
+    pull_scheduled_ = true;
+    lm_w_->post([this] { pull_track(); });
+}
+
+void Pipeline::stop_pull() {
+    {
+        std::lock_guard<std::mutex> lk(pull_mu_);
+        take_ = nullptr;
+    }
+    lm_w_->wait_idle();
+}
+
+void Pipeline::pull_track() {
+    Frame f;
+    {
+        // take_ under the lock: a frame put in after an empty take() calls frame_ready(), which
+        // waits here and then sees pull_scheduled_ = false and posts a new pull job.
+        std::lock_guard<std::mutex> lk(pull_mu_);
+        if (!take_ || !take_(f)) {
+            pull_scheduled_ = false;
+            return;
+        }
+    }
+    run_track(f, f.wall);  // queue time = frame ready -> track start (includes the wait in the slot)
+    // Behind any job another worker handed to this one meanwhile (e.g. blendshapes on the NPU).
+    lm_w_->post([this] { pull_track(); });
 }
 
 namespace {
@@ -305,6 +332,7 @@ void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Size frame
     s.job.start = Trace::now();
     if (!mesh) {
         blend_.reset();
+        blend_seq_ = -1;
         eye_sel_.reset();
         for (OneEuro* f : {&f_head_yaw_, &f_head_pitch_, &f_head_roll_, &f_gaze_yaw_, &f_gaze_pitch_}) f->reset();
         s.job.done = Trace::now();
@@ -321,6 +349,7 @@ void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Size frame
         record(BS, from.t, bs_->times(), s.job.queue_ms());
         s.bs_times = bs_->times();
         blend_ = b;
+        blend_seq_ = from.seq;
     }
     {
         TraceScope ts(trace_, cpu_w_->name(), "pnp+gaze", from.seq);
@@ -330,7 +359,9 @@ void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Size frame
             s.pose = hp;
             s.eye_use = eye_sel_.update(from.t, hp.yaw);
         }
-        if (s.pose && blend_) {
+        // Gaze = this mesh's head pose + this mesh's eyeLook; held blendshapes from an older mesh
+        // would pair one frame's eyes with another frame's head.
+        if (s.pose && blend_ && blend_seq_ == from.seq) {
             const FusedGaze g = fuse_gaze(*s.pose, *blend_, *mesh, s.eye_use);
             if (g.valid) s.gaze = g;
         }
@@ -355,6 +386,7 @@ void Pipeline::run_face(std::optional<FaceMesh> mesh, Stamp from, cv::Size frame
         s.pnp_gaze_ms = (Trace::now() - t0) * 1e3;
     }
     s.blend = blend_;
+    s.blend_seq = blend_seq_;
     s.job.done = Trace::now();
     face_.put(std::move(s), from, s.job.done);
     notify_published();
