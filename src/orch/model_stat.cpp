@@ -34,6 +34,14 @@ void ModelStat::record(double t, double pre_ms, double infer_ms, double post_ms,
     ema_ms = runs == 0 ? ms : 0.9 * ema_ms + 0.1 * ms;
     ++runs;
     last_run_t = t;
+    if (target_hz > 0) {
+        const double period = 1.0 / target_hz;
+        // Behind by more than a period (no face, frames skipped): restart the grid here. Run ahead
+        // of the grid (the detector runs on every frame while there is no face): the next slot
+        // is never further than it would be for a run taking the earliest slot now.
+        next_due_t = next_due_t < 0 || t > next_due_t + period ? t + period
+                                                               : std::min(next_due_t + period, t + 1.25 * period);
+    }
     total.add(ms);
     pre.add(pre_ms);
     infer.add(infer_ms);

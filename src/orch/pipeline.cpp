@@ -164,9 +164,7 @@ Worker& Pipeline::worker_for(Device d) {
 
 bool Pipeline::due(Slot s, double t) const {
     std::lock_guard<std::mutex> lk(stats_mu_);
-    const ModelStat& st = stats_[s];
-    if (st.target_hz <= 0) return false;
-    return st.last_run_t < 0 || t - st.last_run_t >= 1.0 / st.target_hz - 1e-3;
+    return stats_[s].due(t);
 }
 
 void Pipeline::record(Slot s, double t, const StageTimes& st, double queue_ms) {

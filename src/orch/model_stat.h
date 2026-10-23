@@ -31,11 +31,18 @@ struct ModelStat {
     long runs = 0;
     long skipped = 0;        // due, but its worker was still busy (live mode)
     double last_run_t = -1;  // source time of the frame it last ran on
+    // Runs are scheduled on a fixed grid of 1 / target_hz from the first run, not timed from the
+    // last run: webcam frames come 31..36 ms apart, so "33.3 ms since the last run" turned 30 Hz
+    // into ~20 Hz on a 30 fps camera. A frame up to a quarter period early takes the slot.
+    double next_due_t = -1;
     std::vector<double> run_times;  // for measured rate over the last second
     LatencySeries total, pre, infer, post;
     LatencySeries queue;  // job waited this long in its worker's queue before starting
 
     void record(double t, double pre_ms, double infer_ms, double post_ms, double queue_ms);
+    bool due(double t) const {
+        return target_hz > 0 && (next_due_t < 0 || t >= next_due_t - 0.25 / target_hz);
+    }
     double measured_hz(double now) const;
     double percentile_ms(double q) const { return total.window_pct(q); }
 };

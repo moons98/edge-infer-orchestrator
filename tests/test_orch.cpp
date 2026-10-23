@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "orch/mailbox.h"
+#include "orch/model_stat.h"
 #include "orch/trace.h"
 #include "orch/worker.h"
 
@@ -122,6 +123,34 @@ int main() {
         const std::string s(buf, n);
         check(s.find("\"landmark\"") != std::string::npos && s.find("\"seq\":7") != std::string::npos,
               "trace json has the event");
+    }
+    {
+        // Webcam-like frame times: 30 fps on average, 32 / 36 ms apart.
+        auto runs_over = [](double hz) {
+            ModelStat st;
+            st.target_hz = hz;
+            int runs = 0;
+            double t = 0;
+            for (int i = 0; i < 300; ++i) {
+                if (st.due(t)) st.record(t, 0, 1, 0, 0), ++runs;
+                t += i % 2 ? 0.0346 : 0.0320;
+            }
+            return runs;
+        };
+        check(runs_over(30) >= 298, "30 Hz runs on (nearly) every frame of a jittery 30 fps source");
+        const int r5 = runs_over(5);
+        check(r5 >= 49 && r5 <= 51, "5 Hz runs 5 times a second on a 30 fps source");
+        const int r15 = runs_over(15);
+        check(r15 >= 148 && r15 <= 152, "15 Hz runs on every other frame");
+        // Forced runs on every frame for 2 s (detector while there is no face), then scheduled:
+        // the next scheduled run comes within 1.25 periods, not seconds later.
+        ModelStat st;
+        st.target_hz = 5;
+        double t = 0;
+        for (; t < 2.0; t += 1.0 / 30) st.record(t, 0, 1, 0, 0);
+        const double last = t - 1.0 / 30;
+        while (!st.due(t)) t += 1.0 / 30;
+        check(t - last <= 0.25 + 1e-6, "runs outside the schedule do not push the next slot away");
     }
     std::printf(failures ? "%d failed\n" : "all passed\n", failures);
     return failures ? 1 : 0;
