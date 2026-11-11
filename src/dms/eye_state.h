@@ -52,6 +52,7 @@ public:
     double mean_blink_s() const;  // over the last perclos_window_s; 0 when none
     double last_blink_s() const { return last_blink_s_; }
     long microsleeps() const { return microsleeps_; }
+    bool raw_closed() const { return raw_closed_; }  // hysteresis alone (blinks and closures are timed on it)
 
 private:
     void commit(EyeState s, double since);

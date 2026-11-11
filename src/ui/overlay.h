@@ -10,6 +10,7 @@
 #include "models/face_models.h"
 #include "models/head_pose.h"
 #include "orch/model_stat.h"
+#include "ui/debug_trace.h"
 
 namespace dms {
 
@@ -31,6 +32,8 @@ struct FrameView {
     std::optional<FusedGaze> bs_gaze;
     const DmsMonitor* dms = nullptr;
     const std::vector<ModelStat>* stats = nullptr;
+    const DebugTrace* trace = nullptr;  // debug: EAR plot and gaze map
+    bool fused = false;                 // two gaze estimates (adas + blendshape) in the trace
 
     // Performance footer.
     double display_fps = 0, e2e_ms = 0;
@@ -38,7 +41,8 @@ struct FrameView {
     long face_missed = 0;  // frames judged without their head pose / gaze (CPU stage late)
 
     // What to draw. Demo: state panel, accessory icons, alert banner, face box, gaze arrow.
-    // Debug adds the mesh, ROI, head-pose axes, both gaze estimates and raw numbers.
+    // Debug adds the mesh, ROI, head-pose axes, both gaze estimates, raw numbers, the EAR plot
+    // and the gaze map.
     bool debug = false;
     bool perf = true;
 };

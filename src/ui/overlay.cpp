@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <utility>
 
 #include <opencv2/imgproc.hpp>
 
@@ -229,10 +230,136 @@ void perf_panel(cv::Mat& img, const FrameView& v) {
     text(img, buf, {box.x + 10, y}, kCyan, 0.45);
 }
 
+const cv::Scalar kAdas(255, 90, 0), kBlend(220, 60, 220);
+
+// EAR over the last seconds against the two thresholds, with the hysteresis state (what blinks
+// and closures are timed on) and the committed eye state (after the debounce) as strips below.
+void ear_plot(cv::Mat& img, const FrameView& v) {
+    const auto& ss = v.trace->samples();
+    if (ss.empty()) return;
+    const cv::Rect box(img.cols - 12 - 520, img.rows - 12 - 180, 520, 180);
+    panel(img, box);
+    const EyeStateConfig& ec = v.dms->eyes().config();
+    const double t1 = ss.back().t, win = v.trace->window_s();
+    constexpr float kMax = 0.40f;
+    const int x0 = box.x + 46, x1 = box.x + box.width - 10, y0 = box.y + 24, y1 = box.y + box.height - 46;
+    auto X = [&](double t) { return x1 - static_cast<int>((t1 - t) / win * (x1 - x0)); };
+    auto Y = [&](float e) { return y1 - static_cast<int>(std::clamp(e / kMax, 0.f, 1.f) * (y1 - y0)); };
+    char buf[160];
+
+    std::snprintf(buf, sizeof(buf), "EAR, last %.0f s    closed %.1f s   last blink %.0f ms   blinks %ld", win,
+                  v.dms->eyes().closed_duration(), v.dms->eyes().last_blink_s() * 1e3, v.dms->eyes().blinks());
+    text(img, buf, {box.x + 10, box.y + 16}, kWhite, 0.42);
+    cv::rectangle(img, cv::Rect(x0, y0, x1 - x0, y1 - y0), kDim, 1);
+    for (auto [e, c] : {std::pair{ec.ear_close, kRed}, std::pair{ec.ear_open, kGreen}}) {
+        cv::line(img, {x0, Y(e)}, {x1, Y(e)}, c, 1, cv::LINE_AA);
+        std::snprintf(buf, sizeof(buf), "%.2f", e);
+        text(img, buf, {box.x + 6, Y(e) + 4}, c, 0.38);
+    }
+    // Lines between consecutive frames that both have the value; a gap breaks the line.
+    auto series = [&](auto get, const cv::Scalar& c, int thick) {
+        for (size_t i = 1; i < ss.size(); ++i) {
+            const auto a = get(ss[i - 1]), b = get(ss[i]);
+            if (a && b) cv::line(img, {X(ss[i - 1].t), Y(*a)}, {X(ss[i].t), Y(*b)}, c, thick, cv::LINE_AA);
+        }
+    };
+    for (int k = 0; k < 2; ++k)
+        series([k](const DebugSample& s) { return s.ear ? std::optional<float>((*s.ear)[k]) : std::nullopt; }, kGray, 1);
+    series([](const DebugSample& s) { return s.ear_used; }, kWhite, 2);
+
+    // Strips: hysteresis closed (red) / open (dark), committed state OPEN / CLOSED / UNKNOWN.
+    const int hy = y1 + 8, sy = y1 + 24, h = 10;
+    text(img, "hyst", {box.x + 6, hy + 9}, kGray, 0.38);
+    text(img, "state", {box.x + 6, sy + 9}, kGray, 0.38);
+    for (size_t i = 0; i < ss.size(); ++i) {
+        const int xa = X(ss[i].t), xb = i + 1 < ss.size() ? X(ss[i + 1].t) : x1;
+        if (xb <= xa) continue;
+        cv::rectangle(img, cv::Rect(xa, hy, xb - xa, h), ss[i].raw_closed ? kRed : kDim, -1);
+        const cv::Scalar c = ss[i].state == EyeState::CLOSED ? kRed : ss[i].state == EyeState::OPEN ? kGreen : kGray;
+        cv::rectangle(img, cv::Rect(xa, sy, xb - xa, h), c, -1);
+    }
+    text(img, "white: EAR judged   gray: each eye", {x0, box.y + box.height - 4}, kGray, 0.38);
+}
+
+// Where the gaze points: relative to the road baseline once calibrated (the road zone and its
+// smaller way-back box drawn around 0, 0), camera frame before (0, 0 = looking into the camera).
+void gaze_map(cv::Mat& img, const FrameView& v) {
+    const auto& ss = v.trace->samples();
+    if (ss.empty()) return;
+    const cv::Rect box(img.cols - 12 - 300, 132, 300, 240);  // below the calibration card
+    panel(img, box);
+    const DebugSample& now = ss.back();
+    const Baseline& b = v.dms->baseline();
+    const ZoneConfig& zc = v.dms->distraction().config().zone;
+    constexpr float kYaw = 60, kPitch = 45;  // half ranges, deg
+    const int cx = box.x + box.width / 2, cy = box.y + 22 + (box.height - 44) / 2;
+    const float kx = (box.width - 20) / (2 * kYaw), ky = (box.height - 44) / (2 * kPitch);
+    auto P = [&](Angles a) {
+        return cv::Point(cx + static_cast<int>(std::clamp(a.yaw, -kYaw, kYaw) * kx),
+                         cy - static_cast<int>(std::clamp(a.pitch, -kPitch, kPitch) * ky));
+    };
+    char buf[160];
+
+    cv::line(img, {box.x + 10, cy}, {box.x + box.width - 10, cy}, kDim, 1);
+    cv::line(img, {cx, box.y + 22}, {cx, box.y + box.height - 22}, kDim, 1);
+    cv::Point cam;
+    if (now.calibrated) {
+        const Zone z = v.dms->distraction().zone();
+        std::snprintf(buf, sizeof(buf), "gaze vs road (deg)   %s", z == Zone::ROAD ? "ON ROAD" : to_string(z));
+        text(img, buf, {box.x + 10, box.y + 16}, z == Zone::ROAD ? kGreen : kYellow, 0.42);
+        cv::rectangle(img, P({-zc.yaw_deg, zc.pitch_deg}), P({zc.yaw_deg, -zc.pitch_deg}), kGreen, 1, cv::LINE_AA);
+        cv::rectangle(img, P({-zc.yaw_back_deg, zc.pitch_back_deg}), P({zc.yaw_back_deg, -zc.pitch_back_deg}),
+                      cv::Scalar(60, 120, 60), 1, cv::LINE_AA);
+        cam = P({-b.gaze().yaw, -b.gaze().pitch});  // the camera, as seen from the road baseline
+    } else {
+        std::snprintf(buf, sizeof(buf), "gaze vs camera (deg)  calib %.0f%%", b.progress(v.t) * 100);
+        text(img, buf, {box.x + 10, box.y + 16}, kCyan, 0.42);
+        cam = P({0, 0});
+    }
+    cv::rectangle(img, cv::Rect(cam.x - 4, cam.y - 4, 8, 8), kWhite, 1);
+    text(img, "cam", {cam.x + 6, cam.y + 4}, kWhite, 0.35);
+
+    // Trail of the last second: the judged gaze when calibrated, else the main estimate.
+    auto trail_of = [&](const DebugSample& s) { return now.calibrated ? s.judged : s.gaze; };
+    std::optional<cv::Point> prev;
+    for (const auto& s : ss) {
+        const auto a = trail_of(s);
+        if (now.t - s.t > 1.0 || !a) {
+            prev.reset();
+            continue;
+        }
+        const cv::Point p = P(*a);
+        if (prev) cv::line(img, *prev, p, kOrange, 1, cv::LINE_AA);
+        prev = p;
+    }
+    // PnP pitch grows as the head goes down; the map has up = + like the gaze.
+    if (now.head) cv::drawMarker(img, P({now.head->yaw, -now.head->pitch}), kGray, cv::MARKER_CROSS, 12, 2);
+    if (now.gaze_alt) cv::circle(img, P(*now.gaze_alt), 4, kBlend, -1, cv::LINE_AA);
+    if (now.gaze) cv::circle(img, P(*now.gaze), 4, v.fused ? kAdas : kOrange, -1, cv::LINE_AA);
+    if (now.calibrated && now.judged) cv::circle(img, P(*now.judged), 8, kOrange, 2, cv::LINE_AA);
+
+    int x = box.x + 10;
+    const int y = box.y + box.height - 6;
+    auto key = [&](const std::string& s, const cv::Scalar& c) {
+        text(img, s, {x, y}, c, 0.36);
+        int base = 0;
+        x += cv::getTextSize(s, kFont, 0.36, 1, &base).width + 10;
+    };
+    if (v.fused) {
+        key("adas", kAdas);
+        key("blendshape", kBlend);
+    } else {
+        key("gaze", kOrange);
+    }
+    if (now.calibrated) key("O judged", kOrange);
+    key("+ head", kGray);
+    if (now.calibrated) key("road box", kGreen);
+}
+
 void debug_numbers(cv::Mat& img, const FrameView& v) {
     char buf[200];
-    int y = 110;
-    const int x = img.cols - 420;
+    int y = 236;  // under the state panel
+    const int x = 20;
     auto line = [&](const std::string& s, const cv::Scalar& c) {
         text_on_video(img, s, {x, y}, c, 0.45);
         y += 20;
@@ -332,6 +459,10 @@ void draw_overlay(cv::Mat& img, const FrameView& v) {
     }
     if (v.perf && v.stats) perf_panel(img, v);
     if (v.debug) debug_numbers(img, v);
+    if (v.debug && v.dms && v.trace) {
+        ear_plot(img, v);
+        gaze_map(img, v);
+    }
     if (v.dms) calibration_card(img, v);
     if (v.dms) alert_banner(img, v);
 }

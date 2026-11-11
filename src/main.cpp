@@ -311,6 +311,7 @@ int main(int argc, char** argv) try {
     DmsMonitor dms(dms_cfg);
     DisplayGaze display_gaze;  // the arrow on screen: bridges short gaps, fades out (not judged on)
     RecentMedian ear_med[2] = {RecentMedian(cfg.ear_median_n), RecentMedian(cfg.ear_median_n)};
+    DebugTrace debug_trace;  // last seconds of judgement inputs, for the debug view
 
     std::unique_ptr<Recorder> recorder;
     if (!a.out.empty()) recorder = std::make_unique<Recorder>(a.out, src->fps(), lockstep);
@@ -456,6 +457,24 @@ int main(int argc, char** argv) try {
             std::printf("EVENT t=%.2f %s %s\n", e.t, to_string(e.alert), e.on ? "on" : "off");
         // Which estimate the judged gaze came from: -1 none, 0 blendshape, 1 adas.
         const int gaze_src = fused ? static_cast<int>(dms.gaze_used()) : face_ok ? face.gaze_src : -1;
+        {
+            DebugSample ds;
+            ds.t = t;
+            ds.ear = ear;
+            ds.ear_used = din.ear;
+            ds.raw_closed = dms.eyes().raw_closed();
+            ds.state = dms.eyes().state();
+            const Baseline& b = dms.baseline();
+            ds.calibrated = b.ready();
+            auto rel = [&](std::optional<Angles> a, Angles o) {
+                return a && b.ready() ? std::optional<Angles>(Angles{a->yaw - o.yaw, a->pitch - o.pitch}) : a;
+            };
+            ds.gaze = rel(din.gaze, b.gaze());
+            ds.gaze_alt = fused && (!b.ready() || b.has_gaze2()) ? rel(din.gaze_alt, b.gaze2()) : std::nullopt;
+            ds.head = rel(din.head, b.head());
+            ds.judged = dms.gaze_rel();
+            debug_trace.add(ds);
+        }
         if (gaze_src >= 0) {
             ++gaze_src_n[gaze_src];
             if (last_gaze_src >= 0 && gaze_src != last_gaze_src) ++gaze_src_switches;
@@ -578,6 +597,8 @@ int main(int argc, char** argv) try {
             v.bs_gaze = face.bs_gaze;
             v.dms = &dms;
             v.stats = &stats;
+            v.trace = &debug_trace;
+            v.fused = fused;
             {
                 TraceScope ts(&trace, "main", "overlay", r.frame.seq);
                 draw_overlay(bgr, v);
