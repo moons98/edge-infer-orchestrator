@@ -110,6 +110,43 @@ int main() {
         check(m.microsleeps() == 1 && !m.alarm(), "1.5s closure = microsleep, no alarm");
         check(m.blinks() == 5, "microsleep is not a blink");
     }
+    {
+        // Relative blink counting (blink_close_ratio): shallow quick blinks that never reach the
+        // closed threshold count; looking down (EAR drops and stays) and a long closure do not.
+        EyeStateConfig c;
+        c.blink_close_ratio = 0.75f;
+        EyeStateMachine m(c);
+        auto both = [&](double t0, double t1, float e) {
+            for (double t = t0; t < t1 - 1e-9; t += 1.0 / 30) {
+                m.update(t, e);
+                m.update_blink(t, e);
+            }
+        };
+        both(0, 2, 0.30f);
+        for (int i = 0; i < 3; ++i) {
+            const double t0 = 2 + i * 1.5;
+            both(t0, t0 + 0.1, 0.19f);  // 3 frames at 63% of the open level, above ear_close
+            both(t0 + 0.1, t0 + 1.5, 0.30f);
+        }
+        check(m.blinks() == 3, "3 shallow 100ms blinks counted (relative)");
+        check(m.state() == EyeState::OPEN, "shallow blinks leave the eyes OPEN");
+        both(6.5, 7.5, 0.30f);
+        m.update_blink(7.5, 0.10f);  // one-frame dip: still a blink before the median
+        both(7.5 + 1.0 / 30, 9, 0.30f);
+        check(m.blinks() == 4, "one-frame dip counted");
+        both(9, 11.5, 0.19f);  // looking down: EAR drops and stays
+        both(11.5, 13, 0.30f);
+        check(m.blinks() == 4, "looking down is not a blink");
+        both(13, 14.5, 0.10f);  // 1.5 s closure
+        both(14.5, 16, 0.30f);
+        check(m.blinks() == 4 && m.microsleeps() == 1, "long closure: microsleep, not a blink");
+        both(16, 20, 0.11f);  // eyes kept closed (drowsy): the level must not follow them down
+        for (int i = 0; i < 3; ++i) {
+            m.update(20 + i * 0.5, 0.05f), m.update_blink(20 + i * 0.5, 0.05f);
+            both(20 + i * 0.5 + 1.0 / 30, 20.5 + i * 0.5, 0.11f);
+        }
+        check(m.blinks() == 4, "wobbles with the eyes closed are not blinks");
+    }
     std::printf("%s\n", failures ? "SOME TESTS FAILED" : "all passed");
     return failures ? 1 : 0;
 }

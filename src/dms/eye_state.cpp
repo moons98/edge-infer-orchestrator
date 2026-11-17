@@ -1,5 +1,8 @@
 #include "dms/eye_state.h"
 
+#include <algorithm>
+#include <vector>
+
 namespace dms {
 
 namespace {
@@ -43,15 +46,56 @@ void EyeStateMachine::track_closure(double t, std::optional<float> ear) {
     if (!closed && raw_closed_) {
         const double d = t - raw_since_;
         if (d < cfg_.blink_max_s) {
-            ++blinks_;
-            last_blink_s_ = d;
-            blink_log_.emplace_back(t, d);
+            if (cfg_.blink_close_ratio <= 0) add_blink(t, d);  // else update_blink counts them
         } else if (d >= cfg_.microsleep_min_s && d < cfg_.alarm_s) {
             ++microsleeps_;
         }
     }
     raw_closed_ = closed;
     while (!blink_log_.empty() && t - blink_log_.front().first > cfg_.perclos_window_s) blink_log_.pop_front();
+}
+
+void EyeStateMachine::add_blink(double t, double d) {
+    ++blinks_;
+    last_blink_s_ = d;
+    blink_log_.emplace_back(t, d);
+}
+
+void EyeStateMachine::update_blink(double t, std::optional<float> ear) {
+    if (cfg_.blink_close_ratio <= 0) return;
+    while (!open_ear_.empty() && t - open_ear_.front().first > cfg_.blink_level_s) open_ear_.pop_front();
+    if (!ear) {
+        dip_ = false;  // a dip interrupted by missing data is not a blink
+        return;
+    }
+    // Open-eye level: median of the recent samples outside dips; needs half a second of them.
+    float level = 0;
+    if (open_ear_.size() >= 15) {
+        std::vector<float> v;
+        v.reserve(open_ear_.size());
+        for (const auto& s : open_ear_) v.push_back(s.second);
+        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+        level = v[v.size() / 2];
+        // Only from clearly open eyes: with the eyes closed or looking down the level would
+        // follow them down and count their small wobbles as blinks.
+        if (level < cfg_.ear_open) level = 0;
+    }
+    if (dip_) {
+        if (level > 0 && *ear > cfg_.blink_open_ratio * level) {
+            dip_ = false;
+            const double d = t - dip_since_;
+            if (d < cfg_.blink_max_s) add_blink(t, d);
+        } else if (t - dip_since_ > cfg_.blink_max_s + 1.0) {
+            // Eyes stayed low (closed, or looking down): let the level follow instead of
+            // waiting forever for the old one.
+            dip_ = false;
+            open_ear_.clear();
+        }
+    } else if (level > 0 && *ear < cfg_.blink_close_ratio * level) {
+        dip_ = true;
+        dip_since_ = t;
+    }
+    if (!dip_) open_ear_.emplace_back(t, *ear);
 }
 
 double EyeStateMachine::mean_blink_s() const {

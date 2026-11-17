@@ -17,6 +17,7 @@ struct DmsInput {
     double t = 0;
     bool face = false;                     // landmarks valid on this frame
     std::optional<float> ear;              // mean EAR of both eyes
+    std::optional<float> ear_blink;        // the same before the median, for counting blinks
     std::optional<Angles> gaze;            // head pose + eyeLook, or adas when fused (camera frame, deg)
     std::optional<Angles> gaze_alt;        // fused only: the blendshape gaze (GazeSelector)
     std::optional<Angles> head;            // head pose yaw / pitch

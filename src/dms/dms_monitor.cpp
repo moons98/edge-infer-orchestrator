@@ -60,6 +60,7 @@ std::vector<AlertEvent> DmsMonitor::update(const DmsInput& in) {
     }
     if (eye_note_ != EyeNote::NONE) ear.reset();
     eyes_.update(in.t, ear);
+    eyes_.update_blink(in.t, eye_note_ == EyeNote::NONE ? in.ear_blink : std::nullopt);
     // Eyes not judged (head down, sunglasses): a CLOSED left over from just before (the eye state
     // holds it for its grace period) must not pause the distraction timer or hide the gaze.
     const bool closed = eye_note_ == EyeNote::NONE && eyes_.state() == EyeState::CLOSED;

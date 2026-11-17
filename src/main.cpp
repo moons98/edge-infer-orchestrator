@@ -332,7 +332,7 @@ int main(int argc, char** argv) try {
                           "blinks,microsleeps,eye_note,head_yaw_raw,head_pitch_raw,gaze_yaw_raw,gaze_pitch_raw,"
                           "adas_yaw,adas_pitch,adas_yaw_raw,adas_pitch_raw,adas_seq,"
                           "bs_gaze_yaw,bs_gaze_pitch,bs_gaze_yaw_raw,bs_gaze_pitch_raw,"
-                          "track_ok,pose_ok,bs_gaze_ok,adas_ok,gaze_src,det_dist,det_scale,reseeded\n");
+                          "track_ok,pose_ok,bs_gaze_ok,adas_ok,gaze_src,det_dist,det_scale,reseeded,ear_blink\n");
     }
     // Per-frame stage times (ms after the frame was ready, unless noted): enough to follow any
     // frame from decode to display. Model columns are empty when that model did not run on it.
@@ -432,6 +432,8 @@ int main(int argc, char** argv) try {
             gate_adas += !face.adas_ok;
             gate_ear += ear_asym;
         }
+        // Blinks are counted on the EAR before the median: a quick blink may bottom out in one frame.
+        const std::optional<std::array<float, 2>> ear_raw = ear;
         // Per-eye median of the last frames: a one-frame lid misread does not reach the eye state.
         {
             const auto l = ear_med[0].update(t, ear ? std::optional<float>((*ear)[0]) : std::nullopt);
@@ -440,14 +442,19 @@ int main(int argc, char** argv) try {
         }
         // EAR of the eyes this frame's head yaw allows (the far eye is foreshortened when turned);
         // without this frame's head pose the choice is unknown, so no EAR either.
-        if (ear && face_ok) {
+        auto used = [&](const std::optional<std::array<float, 2>>& e) -> std::optional<float> {
+            if (!e || !face_ok) return std::nullopt;
             switch (face.eye_use) {
-                case EyeUse::BOTH: din.ear = ((*ear)[0] + (*ear)[1]) / 2; break;
-                case EyeUse::IMG_LEFT: din.ear = (*ear)[0]; break;
-                case EyeUse::IMG_RIGHT: din.ear = (*ear)[1]; break;
+                case EyeUse::BOTH: return ((*e)[0] + (*e)[1]) / 2;
+                case EyeUse::IMG_LEFT: return (*e)[0];
+                case EyeUse::IMG_RIGHT: return (*e)[1];
                 case EyeUse::NONE: break;
             }
-        }
+            return std::nullopt;
+        };
+        din.ear = used(ear);
+        // Blinks only with both eyes in use: switching to one eye steps the EAR, which reads as a dip.
+        if (face_ok && face.eye_use == EyeUse::BOTH) din.ear_blink = used(ear_raw);
         if (face.gaze && (!fused || face.gaze_src == 1)) din.gaze = Angles{face.gaze->yaw, face.gaze->pitch};
         if (fused && face.bs_gaze) din.gaze_alt = Angles{face.bs_gaze->yaw, face.bs_gaze->pitch};
         if (face.pose) din.head = Angles{face.pose->yaw, face.pose->pitch};
@@ -544,8 +551,10 @@ int main(int argc, char** argv) try {
                 std::fprintf(csv, "%d,%d,%d,%d,%d,", face.track_ok, face.pose_ok, face.bs_gaze_ok, face.adas_ok, gaze_src);
             else std::fprintf(csv, ",,,,,");
             // Detector re-check while tracking: chosen face vs the tracked mesh.
-            if (r.det_dist >= 0) std::fprintf(csv, "%.3f,%.3f,%d\n", r.det_dist, r.det_scale, r.reseeded);
-            else std::fprintf(csv, ",,\n");
+            if (r.det_dist >= 0) std::fprintf(csv, "%.3f,%.3f,%d,", r.det_dist, r.det_scale, r.reseeded);
+            else std::fprintf(csv, ",,,");
+            if (din.ear_blink) std::fprintf(csv, "%.4f\n", *din.ear_blink);
+            else std::fprintf(csv, "\n");
         }
 
         const double wall = now_s();

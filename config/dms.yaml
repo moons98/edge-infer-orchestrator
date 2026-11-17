@@ -11,6 +11,9 @@ eyes:
   alarm_s: 3               # closed this long -> DROWSY (Euro NCAP)
   perclos_window_s: 60
   blink_max_s: 0.5         # closures shorter than this are blinks
+  blink_close_ratio: 0.75  # blink = EAR (before the median) below this x the open-eye level ...
+  blink_open_ratio: 0.9    # ... and back above this x the level within blink_max_s (0 = closed threshold)
+  blink_level_s: 2         # open-eye level: median EAR of the last seconds outside blinks
   microsleep_min_s: 1      # 1 s .. alarm_s = microsleep
   head_down_deg: 15        # head pitched down this far from the baseline: eyes not judged
 eye_select:                # which eyes to trust by head yaw (enter / exit = hysteresis)

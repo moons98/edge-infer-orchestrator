@@ -80,6 +80,9 @@ std::vector<ConfigEntry> config_entries(AppConfig& c) {
     add("eyes/perclos_window_s", &d.eyes.perclos_window_s);
     add("eyes/blink_max_s", &d.eyes.blink_max_s);
     add("eyes/microsleep_min_s", &d.eyes.microsleep_min_s);
+    add("eyes/blink_close_ratio", &d.eyes.blink_close_ratio);
+    add("eyes/blink_open_ratio", &d.eyes.blink_open_ratio);
+    add("eyes/blink_level_s", &d.eyes.blink_level_s);
     add("eyes/head_down_deg", &d.head_down_deg);
 
     add("eye_select/near_enter_deg", &c.eye_select.near_enter);

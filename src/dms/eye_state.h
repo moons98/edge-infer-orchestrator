@@ -18,6 +18,13 @@ namespace dms {
 //   closures   : measured on the hysteresis state before debounce, so blinks are seen too:
 //                < blink_max_s = blink (duration kept for the mean), microsleep_min_s .. alarm_s
 //                = microsleep
+//   blinks     : with blink_close_ratio > 0 they are counted apart from the closed threshold,
+//                on the EAR before the median (update_blink): a dip below blink_close_ratio x
+//                the open-eye level (median of the last blink_level_s outside dips, used only
+//                while it is above ear_open, i.e. the eyes are clearly open) that comes
+//                back above blink_open_ratio x that level within blink_max_s. A quick blink
+//                often bottoms out above ear_close (0.15, set low so that looking down stays
+//                OPEN), so the closed threshold alone misses most of them.
 //
 // ear_close 0.15 sits below "eyes only looking down" (EAR ~0.19 with the camera below the face)
 // and above closed eyes (~0.12), so looking down keeps OPEN and gaze stays in charge.
@@ -30,6 +37,9 @@ struct EyeStateConfig {
     double perclos_window_s = 60.0;
     double blink_max_s = 0.5;
     double microsleep_min_s = 1.0;
+    float blink_close_ratio = 0;  // 0 = blinks from the closed threshold (hysteresis) instead
+    float blink_open_ratio = 0.9f;
+    double blink_level_s = 2.0;
 };
 
 enum class EyeState { UNKNOWN, OPEN, CLOSED };
@@ -41,6 +51,8 @@ public:
 
     // t: source timestamp in seconds. ear: mean EAR of both eyes, or nullopt if unavailable.
     void update(double t, std::optional<float> ear);
+    // Blink counting on the EAR before the median (blink_close_ratio > 0); nullopt = no EAR.
+    void update_blink(double t, std::optional<float> ear);
 
     EyeState state() const { return state_; }
     double closed_duration() const { return closed_s_; }  // current continuous closure
@@ -78,6 +90,11 @@ private:
     long blinks_ = 0, microsleeps_ = 0;
     double last_blink_s_ = 0;
     std::deque<std::pair<double, double>> blink_log_;  // (end time, duration)
+    void add_blink(double t, double d);
+
+    std::deque<std::pair<double, float>> open_ear_;  // (t, EAR) outside dips, for the open level
+    bool dip_ = false;
+    double dip_since_ = 0;
 };
 
 }  // namespace dms
