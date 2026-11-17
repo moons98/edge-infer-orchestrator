@@ -131,11 +131,12 @@ per-model rates (`--det-hz`, `--bs-hz`, `--attr-hz`, `--adas-hz`), `--realtime` 
 Test videos from the demo webcam: `--record F.mjpeg` saves the stream exactly as the webcam sent
 it (no overlay, no re-encoding; ~11 MB/s at 720p) with each frame's timestamp in `F.mjpeg.ts.csv`.
 `--source F.mjpeg` replays it on those timestamps, so the judgement matches the live run (put
-recordings under `bringup/logs/` on the board: `board.sh` sync deletes other board-only files).
+recordings under `output/` on the board: `board.sh` sync leaves it alone and deletes other
+board-only files).
 
 ```bash
-./build/dms --source usb --record bringup/logs/take1.mjpeg --csv bringup/logs/take1_live.csv
-./build/dms --source bringup/logs/take1.mjpeg --csv bringup/logs/take1_replay.csv
+./build/dms --source usb --record output/rec1.mjpeg --csv output/rec1_live.csv
+./build/dms --source output/rec1.mjpeg --csv output/rec1_replay.csv
 ```
 
 Evaluation: label a recording's intervals (`start,end,label` with closed / away / glasses /
@@ -143,7 +144,7 @@ sunglasses / mask / absent; format in `tools/eval_alerts.py`), run it with `--cs
 `python3 tools/eval_alerts.py labels.csv run.csv` gives each alert's timing error against the
 alarm time (Euro NCAP: +-0.2 s), missed and false alerts, eye-closure and icon timing.
 Stability: `tools/long_run.sh 12 --source F --realtime --loop --http 8080` on the board, then
-`python3 tools/long_run_report.py bringup/logs/long_<time>`.
+`python3 tools/long_run_report.py output/long_<time>`.
 
 Or record a clip on a phone and convert it to the camera's size and rate, so time-based
 logic sees real durations:

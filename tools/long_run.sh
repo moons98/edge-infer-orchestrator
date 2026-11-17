@@ -2,13 +2,13 @@
 # Long stability run on the board: dms for MINUTES while temperatures, clocks and memory are
 # sampled every 5 s. Run in ~/dms-orchestrator on the board, then summarise with
 # tools/long_run_report.py <out dir>.
-#   tools/long_run.sh 12 --source bringup/media/my_video_1280x720_30fps.avi --realtime --loop
+#   tools/long_run.sh 12 --source archive/media/my_video_1280x720_30fps.avi --realtime --loop
 #   tools/long_run.sh 10 --source usb
-# Output: bringup/logs/long_<time>/ dms.log, stats.csv, timing.csv, sys.csv
+# Output: output/long_<time>/ dms.log, stats.csv, timing.csv, sys.csv
 set -e
 MINUTES=${1:?usage: long_run.sh MINUTES dms-args...}
 shift
-OUT=bringup/logs/long_$(date +%m%d_%H%M%S)
+OUT=output/long_$(date +%m%d_%H%M%S)
 mkdir -p "$OUT"
 FRAMES=$((MINUTES * 60 * 30))  # 30 fps sources; the run also ends when the source does
 

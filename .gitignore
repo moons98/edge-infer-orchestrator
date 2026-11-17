@@ -4,11 +4,9 @@ models/
 # Compiled delegate caches (QNN context binaries, GPU kernels), made on the board
 cache/
 
-# Bring-up workspace: downloaded models, test videos, logs, one-off experiment scripts
-bringup/
-
-# Files handed to teammates (models, face videos)
-handoff/
+# Local archive: test videos, source models, bring-up logs and scripts (archive/media and
+# archive/models are synced to the board for test runs)
+archive/
 
 # Working notes (worklog, measurements, issues)
 docs/
@@ -29,5 +27,5 @@ __pycache__/
 *.npy
 *.mjpeg
 
-# Run results (overlay videos, CSVs, logs)
+# Run results (overlay videos, CSVs, logs, long runs); board-only on the board, never synced
 output/

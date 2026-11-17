@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Summarise a tools/long_run.sh output directory, per minute and overall.
 
-    python3 tools/long_run_report.py bringup/logs/long_1021_064000
+    python3 tools/long_run_report.py output/long_1117_120239
 
 Per minute: frames shown (fps), end-to-end latency p50/p99 from timing.csv (frame ready ->
 landmarks / shown), hottest CPU / GPU / NPU zone, lowest big-core and GPU clock, dms RSS.

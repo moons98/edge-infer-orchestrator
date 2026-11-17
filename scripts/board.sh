@@ -1,6 +1,6 @@
 #!/bin/bash
 # Workstation -> Rubik Pi helper. The board mirrors this repo at ~/dms-orchestrator.
-#   scripts/board.sh sync            rsync sources, models, media
+#   scripts/board.sh sync            rsync sources, models, archive/media + archive/models
 #   scripts/board.sh build           sync + cmake build on the board
 #   scripts/board.sh test            build + run unit tests (eye state, DMS logic, workers/mailbox)
 #   scripts/board.sh run [dms args]  build + run ./build/dms (Wayland env set for --display)
@@ -11,7 +11,7 @@ REMOTE=dms-orchestrator
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 sync() {
-  rsync -a --delete --exclude build --exclude cache --exclude .git --exclude 'bringup/logs' "$ROOT/" "$BOARD:$REMOTE/"
+  rsync -a --delete --exclude build --exclude cache --exclude .git --exclude output --exclude 'archive/logs' --exclude 'archive/scripts' "$ROOT/" "$BOARD:$REMOTE/"
 }
 build() {
   sync
