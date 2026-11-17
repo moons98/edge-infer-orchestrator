@@ -28,3 +28,6 @@ __pycache__/
 *.npz
 *.npy
 *.mjpeg
+
+# Run results (overlay videos, CSVs, logs)
+output/
