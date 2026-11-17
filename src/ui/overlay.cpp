@@ -303,10 +303,16 @@ void gaze_map(cv::Mat& img, const FrameView& v) {
     cv::line(img, {box.x + 10, cy}, {box.x + box.width - 10, cy}, kDim, 1);
     cv::line(img, {cx, box.y + 22}, {cx, box.y + box.height - 22}, kDim, 1);
     cv::Point cam;
+    // Demo: only the judgement's own output, and nothing while it is not judging the gaze.
+    const bool show_judged = now.calibrated && now.judged && (v.debug || !now.gaze_held);
     if (now.calibrated) {
         const Zone z = v.dms->distraction().zone();
-        std::snprintf(buf, sizeof(buf), "gaze vs road (deg)   %s", z == Zone::ROAD ? "ON ROAD" : to_string(z));
-        text(img, buf, {box.x + 10, box.y + 16}, z == Zone::ROAD ? kGreen : kYellow, 0.42);
+        if (!v.debug && now.gaze_held) {
+            text(img, "gaze vs road (deg)   held: eyes closed", {box.x + 10, box.y + 16}, kGray, 0.42);
+        } else {
+            std::snprintf(buf, sizeof(buf), "gaze vs road (deg)   %s", z == Zone::ROAD ? "ON ROAD" : to_string(z));
+            text(img, buf, {box.x + 10, box.y + 16}, z == Zone::ROAD ? kGreen : kYellow, 0.42);
+        }
         cv::rectangle(img, P({-zc.yaw_deg, zc.pitch_deg}), P({zc.yaw_deg, -zc.pitch_deg}), kGreen, 1, cv::LINE_AA);
         cv::rectangle(img, P({-zc.yaw_back_deg, zc.pitch_back_deg}), P({zc.yaw_back_deg, -zc.pitch_back_deg}),
                       cv::Scalar(60, 120, 60), 1, cv::LINE_AA);
@@ -319,24 +325,28 @@ void gaze_map(cv::Mat& img, const FrameView& v) {
     cv::rectangle(img, cv::Rect(cam.x - 4, cam.y - 4, 8, 8), kWhite, 1);
     text(img, "cam", {cam.x + 6, cam.y + 4}, kWhite, 0.35);
 
-    // Trail of the last second: the judged gaze when calibrated, else the main estimate.
-    auto trail_of = [&](const DebugSample& s) { return now.calibrated ? s.judged : s.gaze; };
-    std::optional<cv::Point> prev;
-    for (const auto& s : ss) {
-        const auto a = trail_of(s);
-        if (now.t - s.t > 1.0 || !a) {
-            prev.reset();
-            continue;
+    if (v.debug) {
+        // Trail of the last second: the judged gaze when calibrated, else the main estimate.
+        auto trail_of = [&](const DebugSample& s) { return now.calibrated ? s.judged : s.gaze; };
+        std::optional<cv::Point> prev;
+        for (const auto& s : ss) {
+            const auto a = trail_of(s);
+            if (now.t - s.t > 1.0 || !a) {
+                prev.reset();
+                continue;
+            }
+            const cv::Point p = P(*a);
+            if (prev) cv::line(img, *prev, p, kOrange, 1, cv::LINE_AA);
+            prev = p;
         }
-        const cv::Point p = P(*a);
-        if (prev) cv::line(img, *prev, p, kOrange, 1, cv::LINE_AA);
-        prev = p;
     }
     // PnP pitch grows as the head goes down; the map has up = + like the gaze.
     if (now.head) cv::drawMarker(img, P({now.head->yaw, -now.head->pitch}), kGray, cv::MARKER_CROSS, 12, 2);
-    if (now.gaze_alt) cv::circle(img, P(*now.gaze_alt), 4, kBlend, -1, cv::LINE_AA);
-    if (now.gaze) cv::circle(img, P(*now.gaze), 4, v.fused ? kAdas : kOrange, -1, cv::LINE_AA);
-    if (now.calibrated && now.judged) cv::circle(img, P(*now.judged), 8, kOrange, 2, cv::LINE_AA);
+    if (v.debug) {
+        if (now.gaze_alt) cv::circle(img, P(*now.gaze_alt), 4, kBlend, -1, cv::LINE_AA);
+        if (now.gaze) cv::circle(img, P(*now.gaze), 4, v.fused ? kAdas : kOrange, -1, cv::LINE_AA);
+    }
+    if (show_judged) cv::circle(img, P(*now.judged), 8, kOrange, 2, cv::LINE_AA);
 
     int x = box.x + 10;
     const int y = box.y + box.height - 6;
@@ -345,13 +355,17 @@ void gaze_map(cv::Mat& img, const FrameView& v) {
         int base = 0;
         x += cv::getTextSize(s, kFont, 0.36, 1, &base).width + 10;
     };
-    if (v.fused) {
-        key("adas", kAdas);
-        key("blendshape", kBlend);
-    } else {
-        key("gaze", kOrange);
+    if (v.debug) {
+        if (v.fused) {
+            key("adas", kAdas);
+            key("blendshape", kBlend);
+        } else {
+            key("gaze", kOrange);
+        }
+        if (now.calibrated) key("O judged", kOrange);
+    } else if (now.calibrated) {
+        key("O gaze", kOrange);
     }
-    if (now.calibrated) key("O judged", kOrange);
     key("+ head", kGray);
     if (now.calibrated) key("road box", kGreen);
 }
@@ -459,7 +473,7 @@ void draw_overlay(cv::Mat& img, const FrameView& v) {
     }
     if (v.perf && v.stats) perf_panel(img, v);
     if (v.debug) debug_numbers(img, v);
-    if (v.debug && v.dms && v.trace) {
+    if (v.dms && v.trace) {  // demo: judged values only (gaze_map); debug: both estimates too
         ear_plot(img, v);
         gaze_map(img, v);
     }

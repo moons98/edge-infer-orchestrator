@@ -473,6 +473,7 @@ int main(int argc, char** argv) try {
             ds.gaze_alt = fused && (!b.ready() || b.has_gaze2()) ? rel(din.gaze_alt, b.gaze2()) : std::nullopt;
             ds.head = rel(din.head, b.head());
             ds.judged = dms.gaze_rel();
+            ds.gaze_held = dms.eyes().state() == EyeState::CLOSED && dms.eye_note() == DmsMonitor::EyeNote::NONE;
             debug_trace.add(ds);
         }
         if (gaze_src >= 0) {

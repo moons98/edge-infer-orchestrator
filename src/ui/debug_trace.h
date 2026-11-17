@@ -9,8 +9,9 @@
 
 namespace dms {
 
-// What the judgement saw on each recent frame, for the debug view's EAR plot and gaze map.
-// Filled on every judged frame (cheap), drawn only with the debug overlay.
+// What the judgement saw on each recent frame, for the EAR plot and the gaze map.
+// Filled on every judged frame (cheap). The demo view draws the judged values only; the debug
+// view adds both gaze estimates and the trail.
 struct DebugSample {
     double t = 0;
     std::optional<std::array<float, 2>> ear;  // per eye after the median (image left, image right)
@@ -24,6 +25,7 @@ struct DebugSample {
     std::optional<Angles> gaze_alt;  // fused: blendshape
     std::optional<Angles> head;
     std::optional<Angles> judged;  // the gaze the distraction timer used (relative)
+    bool gaze_held = false;        // eyes closed: the distraction timer is paused, gaze not judged
 };
 
 class DebugTrace {
