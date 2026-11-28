@@ -2,7 +2,9 @@
 ---
 # Every model on the CPU (XNNPACK), to compare against the accelerators:
 #   ./build/dms --models config/experiments/all_cpu.yaml ...
-# Measured: landmark 9.2 ms (GPU 5.8), face_attrib w8a8 ~57 ms (NPU 2.2), 37 frames dropped.
+# Measured (my_video, C920-like input): face_attrib w8a8 ~57 ms on the CPU (NPU 1.9) blocks the one
+# CPU queue at 2 Hz; arrival -> judged p50 / p99 / max 24.6 / 36.2 / 102.4 ms, 90 frames over 33 ms,
+# 109 dropped (final placement: 16.9 / 19.4 / 21.3 ms, none).
 models:
   dir: "models"
   blazeface:

@@ -20,7 +20,7 @@ struct DmsInput {
     std::optional<float> ear_blink;        // the same before the median, for counting blinks
     std::optional<Angles> gaze;            // head pose + eyeLook, or adas when fused (camera frame, deg)
     std::optional<Angles> gaze_alt;        // fused only: the blendshape gaze (GazeSelector)
-    std::optional<Angles> head;            // head pose yaw / pitch
+    std::optional<Angles> head;            // head pose yaw / pitch (pitch + = head down)
     std::optional<AccessoryProbs> attrib;  // latest face_attrib result
 };
 

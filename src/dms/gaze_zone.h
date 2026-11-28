@@ -6,7 +6,8 @@
 
 namespace dms {
 
-// Angles in degrees: yaw + = image right, pitch + = up (camera frame, as FusedGaze).
+// Angles in degrees, yaw + = image right. Pitch + = up for a gaze (camera frame, as FusedGaze) but
+// + = down for the head pose (PnP); both are only judged against their own baseline.
 struct Angles {
     float yaw = 0, pitch = 0;
 };
