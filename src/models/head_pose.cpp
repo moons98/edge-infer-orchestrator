@@ -66,6 +66,8 @@ HeadPose PnPHeadPose::estimate(const FaceMesh& mesh, cv::Size frame) const {
     cv::projectPoints(pts, rvec, tvec, K, cv::noArray(), proj);
     hp.origin = proj[0];
     for (int i = 0; i < 3; ++i) hp.axis_tips[i] = proj[i + 1];
+    hp.fit_obs = img;
+    cv::projectPoints(obj, rvec, tvec, K, cv::noArray(), hp.fit_proj);
     hp.valid = true;
     return hp;
 }

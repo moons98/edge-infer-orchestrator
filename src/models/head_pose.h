@@ -20,6 +20,9 @@ struct HeadPose {
     cv::Point2f origin;                        // where the axes are drawn from
     std::array<cv::Point2f, 3> axis_tips{};    // X, Y, Z
     cv::Matx33f R_cam = cv::Matx33f::eye();    // face frame -> camera frame (y down, z away)
+    // The fit, for the debug view: the 15 landmarks PnP used and the canonical points projected
+    // with the solved pose (close together = the rotation explains the landmarks).
+    std::vector<cv::Point2f> fit_obs, fit_proj;
 };
 
 class PnPHeadPose {

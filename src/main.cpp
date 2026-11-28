@@ -572,6 +572,7 @@ int main(int argc, char** argv) try {
             v.face_missed = face_missed;
             v.debug = show_debug;
             v.perf = show_perf;
+            v.mirror = cfg.display_mirror != 0;
             v.det = r.det;
             v.det_fresh = r.det_ran;
             v.roi = r.roi;

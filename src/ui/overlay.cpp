@@ -294,8 +294,9 @@ void gaze_map(cv::Mat& img, const FrameView& v) {
     constexpr float kYaw = 60, kPitch = 45;  // half ranges, deg
     const int cx = box.x + box.width / 2, cy = box.y + 22 + (box.height - 44) / 2;
     const float kx = (box.width - 20) / (2 * kYaw), ky = (box.height - 44) / (2 * kPitch);
+    const float sx = v.mirror ? -1.f : 1.f;  // yaw + = image right = the driver's left
     auto P = [&](Angles a) {
-        return cv::Point(cx + static_cast<int>(std::clamp(a.yaw, -kYaw, kYaw) * kx),
+        return cv::Point(cx + static_cast<int>(sx * std::clamp(a.yaw, -kYaw, kYaw) * kx),
                          cy - static_cast<int>(std::clamp(a.pitch, -kPitch, kPitch) * ky));
     };
     char buf[160];
@@ -426,11 +427,8 @@ void draw_overlay(cv::Mat& img, const FrameView& v) {
     if (v.det) {
         const cv::Scalar c = v.det_fresh ? kOrange : kGray;
         cv::rectangle(img, v.det->box, c, v.debug ? 2 : 1, cv::LINE_AA);
-        if (v.debug) {
+        if (v.debug)
             for (const auto& k : v.det->kps) cv::circle(img, k, 3, c, -1, cv::LINE_AA);
-            std::snprintf(buf, sizeof(buf), "face %.2f", v.det->score);
-            text_on_video(img, buf, {static_cast<int>(v.det->box.x), static_cast<int>(v.det->box.y) - 6}, c);
-        }
     }
     if (v.debug) {
         if (v.roi) draw_roi(img, *v.roi, kCyan);
@@ -447,6 +445,9 @@ void draw_overlay(cv::Mat& img, const FrameView& v) {
             const cv::Scalar col[3] = {cv::Scalar(0, 0, 255), cv::Scalar(0, 220, 0), cv::Scalar(255, 80, 0)};
             for (int i = 0; i < 3; ++i)
                 cv::arrowedLine(img, v.pose->origin, v.pose->axis_tips[i], col[i], 2, cv::LINE_AA, 0, 0.15);
+            // PnP fit: landmarks used (white dots) and the canonical face projected with the pose (cyan rings).
+            for (const auto& p : v.pose->fit_obs) cv::circle(img, p, 3, cv::Scalar(255, 255, 255), -1, cv::LINE_AA);
+            for (const auto& p : v.pose->fit_proj) cv::circle(img, p, 7, kCyan, 2, cv::LINE_AA);
         }
     }
     // Gaze arrow (main hides it with the eyes closed). Shorter as the gaze points at the camera;
@@ -465,6 +466,14 @@ void draw_overlay(cv::Mat& img, const FrameView& v) {
         if (v.bs_gaze)
             cv::arrowedLine(img, v.bs_gaze->origin, v.bs_gaze->origin + v.bs_gaze->dir2d * 200.f, cv::Scalar(220, 60, 220), 2,
                             cv::LINE_AA, 0, 0.2);
+    }
+
+    // Everything above sits on the face and flips with it; text and panels go on after.
+    if (v.mirror) cv::flip(img, img, 1);
+    if (v.det && v.debug) {
+        std::snprintf(buf, sizeof(buf), "face %.2f", v.det->score);
+        const float x = v.mirror ? img.cols - v.det->box.x - v.det->box.width : v.det->box.x;
+        text_on_video(img, buf, {static_cast<int>(x), static_cast<int>(v.det->box.y) - 6}, v.det_fresh ? kOrange : kGray);
     }
 
     if (v.dms) {

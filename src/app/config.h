@@ -39,6 +39,7 @@ struct AppConfig {
     std::string gaze_source = "blendshape";
 
     CameraControls camera;       // usb webcam: fixed exposure / gain / white balance / focus
+    int display_mirror = 1;      // show the video mirrored, like a mirror in front of the driver (overlay text stays readable)
 
     std::string layout = "big";  // big | none
     int realtime_priority = 1;   // SCHED_FIFO for capture and workers when allowed (0 = off)

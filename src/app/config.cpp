@@ -22,6 +22,7 @@ std::vector<ConfigEntry> config_entries(AppConfig& c) {
     add("camera/gain", &c.camera.gain);
     add("camera/fixed_white_balance", &c.camera.fixed_white_balance);
     add("camera/fixed_focus", &c.camera.fixed_focus);
+    add("display/mirror", &c.display_mirror);
 
     file = "models";
     auto model = [&](const std::string& name, ModelSpec& m) {

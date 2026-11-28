@@ -46,6 +46,9 @@ struct FrameView {
     // raw numbers.
     bool debug = false;
     bool perf = true;
+    // Mirror the video (face graphics included) before the panels and text go on, so the driver's
+    // left is on the left; the gaze map follows (driver's left = left).
+    bool mirror = false;
 };
 
 void draw_overlay(cv::Mat& bgr, const FrameView& v);

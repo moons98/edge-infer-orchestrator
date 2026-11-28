@@ -9,3 +9,5 @@ camera:
   gain: 64                 # 0..255; raise in a dark room, lower if the image is noisy
   fixed_white_balance: 1
   fixed_focus: 1           # continuous autofocus off, focus stays where it is
+display:
+  mirror: 1                # 1 = show the video mirrored (the driver sees themselves as in a mirror)
