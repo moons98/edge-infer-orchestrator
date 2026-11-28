@@ -3,7 +3,7 @@
 # Models the demo runs: files (under dir), devices (cpu | gpu | qnn_gpu | htp), rates.
 # Experiments replace this whole file: --models config/experiments/<name>.yaml
 # Default: the float landmark and the adas gaze on the GPU (int8 costs both accuracy), the int8
-# detector / blendshapes and face_attrib on the NPU. All-float placement: experiments/float.yaml.
+# detector / blendshapes and face_attrib on the NPU. All on the CPU: experiments/all_cpu.yaml.
 models:
   dir: "models"
   blazeface:
