@@ -45,7 +45,7 @@ int main() {
         check(m.state() == EyeState::CLOSED && !m.alarm(), "2.9s closed -> no alarm yet");
         feed(m, 3.9, 4.1, 30, kClosed);
         check(m.alarm(), "3.1s closed -> alarm");
-        check(std::fabs(m.closed_duration() - 3.07) < 0.1, "closed timer counts from closure start (incl. debounce)");
+        check(std::fabs(m.closed_duration() - 2.87) < 0.1, "closed timer counts from the debounced closure (0.2 s after closing)");
         feed(m, 4.1, 5, 30, kOpen);
         check(m.state() == EyeState::OPEN && !m.alarm(), "eyes open -> alarm cleared");
     }

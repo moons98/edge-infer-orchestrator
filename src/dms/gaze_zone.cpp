@@ -118,7 +118,7 @@ Zone classify(Angles rel, bool was_on_road, const ZoneConfig& cfg) {
     const float ey = std::abs(rel.yaw) / ylim, ep = std::abs(rel.pitch) / plim;
     if (ey <= 1 && ep <= 1) return Zone::ROAD;
     // Name the side that is furthest out (relative to its limit).
-    if (ey >= ep) return rel.yaw > 0 ? Zone::RIGHT : Zone::LEFT;
+    if (ey >= ep) return rel.yaw > 0 ? Zone::LEFT : Zone::RIGHT;  // driver's left = image right
     return rel.pitch > 0 ? Zone::UP : Zone::DOWN;
 }
 
@@ -139,8 +139,8 @@ void DistractionMonitor::update(double t, std::optional<Angles> rel, bool eyes_c
     last_t_ = t;
     if (eyes_closed) return;  // hold zone and timer (and the shown zone)
 
-    // Off-road time counts from the first off-road frame: the interval before it was on the road.
-    const bool was_off = zone_ != Zone::ROAD && zone_ != Zone::UNKNOWN;
+    // Off-road time counts from the first debounced off-road frame: the interval before it was on the road.
+    const bool was_off = shown_ != Zone::ROAD && shown_ != Zone::UNKNOWN;
     if (rel) {
         last_gaze_t_ = t;
         zone_ = classify(*rel, zone_ == Zone::ROAD || zone_ == Zone::UNKNOWN, cfg_.zone);
@@ -148,7 +148,7 @@ void DistractionMonitor::update(double t, std::optional<Angles> rel, bool eyes_c
         zone_ = Zone::AWAY;
     }  // short gap: keep the last zone
 
-    // Shown zone: follows the frame zone once it has held for zone_hold_s.
+    // Debounced zone: follows the frame zone once it has held for zone_hold_s.
     if (zone_ == shown_) {
         shown_cand_ = shown_;
     } else {
@@ -156,12 +156,13 @@ void DistractionMonitor::update(double t, std::optional<Angles> rel, bool eyes_c
         if (t - shown_cand_since_ >= cfg_.zone_hold_s - 1e-6) shown_ = zone_;
     }
 
-    if (zone_ == Zone::ROAD) {
+    // Timer on the debounced zone.
+    if (shown_ == Zone::ROAD) {
         if (road_since_ < 0) road_since_ = t;
         if (t - road_since_ >= cfg_.back_hold_s - 1e-6) off_s_ = 0;  // back on the road for good
     } else {
         road_since_ = -1;
-        if (zone_ != Zone::UNKNOWN && was_off) off_s_ += dt;
+        if (shown_ != Zone::UNKNOWN && was_off) off_s_ += dt;
     }
 }
 

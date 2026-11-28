@@ -142,19 +142,19 @@ int main() {
     {
         ZoneConfig z;
         check(classify({10, 5}, true, z) == Zone::ROAD, "zone: (10, 5) on road");
-        check(classify({-25, 0}, true, z) == Zone::LEFT, "zone: yaw -25 -> LEFT");
+        check(classify({-25, 0}, true, z) == Zone::RIGHT, "zone: yaw -25 (image left) -> driver's RIGHT");
         check(classify({0, -20}, true, z) == Zone::DOWN, "zone: pitch -20 -> DOWN");
-        check(classify({18, 0}, false, z) == Zone::RIGHT, "zone: coming back, 18 deg is still outside");
+        check(classify({18, 0}, false, z) == Zone::LEFT, "zone: coming back, 18 deg is still outside");
         check(classify({18, 0}, true, z) == Zone::ROAD, "zone: on road, 18 deg is inside (hysteresis)");
     }
     {
         DistractionMonitor m;
         run(0, 1, 30, [&](double t) { m.update(t, Angles{0, 0}, false); });
-        run(1, 4.4, 30, [&](double t) { m.update(t, Angles{30, 0}, false); });
-        check(m.zone() == Zone::RIGHT && !m.alarm(), "distraction: 3.4s off road -> no alarm yet");
-        run(4.4, 4.6, 30, [&](double t) { m.update(t, Angles{30, 0}, false); });
-        check(m.alarm(), "distraction: 3.5s off road -> alarm");
-        run(4.6, 5, 30, [&](double t) { m.update(t, Angles{0, 0}, false); });
+        run(1, 4.1, 30, [&](double t) { m.update(t, Angles{30, 0}, false); });
+        check(m.zone() == Zone::LEFT && !m.alarm(), "distraction: 3.1s off road (2.9s debounced) -> no alarm yet");
+        run(4.1, 4.3, 30, [&](double t) { m.update(t, Angles{30, 0}, false); });
+        check(m.alarm(), "distraction: 0.2s debounce + 3.0s off road -> alarm");
+        run(4.3, 5, 30, [&](double t) { m.update(t, Angles{0, 0}, false); });
         check(!m.alarm() && m.off_road_s() == 0, "distraction: back on road -> cleared");
     }
     {
@@ -169,7 +169,7 @@ int main() {
         DistractionMonitor m;
         run(0, 1, 30, [&](double t) { m.update(t, Angles{0, -25}, false); });
         run(1, 5, 30, [&](double t) { m.update(t, Angles{0, -25}, true); });
-        check(!m.alarm() && std::abs(m.off_road_s() - 1.0) < 0.05, "distraction: timer holds while eyes are closed");
+        check(!m.alarm() && std::abs(m.off_road_s() - 0.8) < 0.05, "distraction: timer holds while eyes are closed");
         DistractionMonitor n;
         run(0, 1, 30, [&](double t) { n.update(t, Angles{0, 0}, false); });
         run(1, 1.4, 30, [&](double t) { n.update(t, std::nullopt, false); });
@@ -178,21 +178,23 @@ int main() {
         check(n.zone() == Zone::AWAY && n.alarm(), "distraction: face lost while present -> AWAY, alarm");
     }
     {
-        // One stray on-road frame in a real distraction pauses the timer instead of resetting it.
+        // One stray on-road frame in a real distraction never reaches the debounced zone: the timer keeps counting.
         DistractionMonitor m;
         run(0, 1, 30, [&](double t) { m.update(t, Angles{0, 0}, false); });
         run(1, 3, 30, [&](double t) { m.update(t, Angles{30, 0}, false); });
         m.update(3.0, Angles{0, 0}, false);
-        check(m.raw_zone() == Zone::ROAD && m.off_road_s() > 1.9, "distraction: one on-road frame keeps the off-road time");
+        check(m.raw_zone() == Zone::ROAD && m.zone() == Zone::LEFT && m.off_road_s() > 1.7, "distraction: one on-road frame keeps the off-road time");
         run(3.0 + 1 / 30.0, 4.7, 30, [&](double t) { m.update(t, Angles{30, 0}, false); });
-        check(m.alarm(), "distraction: ... and the alarm still comes after 3.5s off the road");
+        check(m.alarm(), "distraction: ... and the alarm still comes 3.2s after leaving the road");
         // A real look back (>= back_hold_s) resets it.
         DistractionMonitor n;
         run(0, 1, 30, [&](double t) { n.update(t, Angles{0, 0}, false); });
         run(1, 3, 30, [&](double t) { n.update(t, Angles{30, 0}, false); });
         run(3, 3.4, 30, [&](double t) { n.update(t, Angles{0, 0}, false); });
-        check(n.off_road_s() == 0, "distraction: 0.4s back on the road resets the timer");
-        run(3.4, 5.4, 30, [&](double t) { n.update(t, Angles{30, 0}, false); });
+        check(n.off_road_s() > 1.7, "distraction: 0.4s back on the road (0.2s debounced) only pauses the timer");
+        run(3.4, 3.6, 30, [&](double t) { n.update(t, Angles{0, 0}, false); });
+        check(n.off_road_s() == 0, "distraction: 0.6s back on the road (debounce + 0.3s hold) resets the timer");
+        run(3.6, 5.6, 30, [&](double t) { n.update(t, Angles{30, 0}, false); });
         check(!n.alarm(), "distraction: 2s + 2s with a real look back in between -> no alarm");
     }
     {
@@ -278,11 +280,11 @@ int main() {
         check(a.probability(AccessoryMonitor::GLASSES) > 0.9f, "accessories: one 0.0 result barely moves the average");
     }
     {
-        // Shown zone: a 0.1 s visit elsewhere does not change it; the timer still counts.
+        // Debounced zone: a 0.1 s visit elsewhere does not change it (nor the timer).
         DistractionMonitor m;
         run(0, 1, 30, [&](double t) { m.update(t, Angles{0, 0}, false); });
         run(1, 1.1, 30, [&](double t) { m.update(t, Angles{0, -30}, false); });
-        check(m.zone() == Zone::ROAD && m.raw_zone() == Zone::DOWN, "zone: a 0.1s dip is not shown");
+        check(m.zone() == Zone::ROAD && m.raw_zone() == Zone::DOWN && m.off_road_s() == 0, "zone: a 0.1s dip is debounced away");
         run(1.1, 1.5, 30, [&](double t) { m.update(t, Angles{0, -30}, false); });
         check(m.zone() == Zone::DOWN, "zone: shown after holding 0.2s");
     }
@@ -359,9 +361,9 @@ int main() {
             k.update(i);
             if (alarm_t < 0 && k.alerts().shown() == Alert::DISTRACTED) alarm_t = t;
         });
-        // Off road from 6.5; paused only while the eyes read CLOSED before the head-down is seen
-        // (6.7-6.8): 6.5 + 3.5 + 0.1.
-        check(alarm_t > 0 && alarm_t <= 6.5 + 3.5 + 0.1 + 1e-6, "monitor: head down right after closing -> distraction on time");
+        // Off road from 6.5; held only while the eyes read CLOSED before the head-down is seen
+        // (6.7-6.8): 6.5 + 0.2 debounce + 3.0 + 0.1.
+        check(alarm_t > 0 && alarm_t <= 6.5 + 0.2 + 3.0 + 0.1 + 1e-6, "monitor: head down right after closing -> distraction on time");
         DmsMonitor s;
         auto sun = [&](double t, float ear) {
             DmsInput i = in(t, ear, {0, 20});
@@ -458,7 +460,7 @@ int main() {
         std::printf("      30 Hz: DISTRACTED %.2f s, DROWSY %.2f s\n", ref.size() > 0 ? ref[0].second : -1,
                     ref.size() > 1 ? ref[1].second : -1);
         check(same, "monitor: 10 / 15 / 30 Hz give the same alerts within one period");
-        check(ref.size() == 2 && std::abs(ref[0].second - (7 + 3.5)) < 1e-6, "monitor: DISTRACTED exactly 3.5 s after looking away");
+        check(ref.size() == 2 && std::abs(ref[0].second - (7 + 0.2 + 3.0)) < 1e-6, "monitor: DISTRACTED 0.2 s debounce + 3.0 s after looking away");
     }
     {
         // Slow head turn 0 -> 55 -> 0 deg: each boundary crossed exactly once each way.

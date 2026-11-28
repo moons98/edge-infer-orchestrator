@@ -13,10 +13,11 @@ namespace dms {
 //                (filters blinks, ~100-400 ms)
 //   missing    : no valid EAR (no face / stale result). Short gaps (< grace_s) keep the
 //                current state; longer gaps go UNKNOWN and freeze the closed timer.
-//   alarm      : CLOSED continuously for >= alarm_s (Euro NCAP: 3 s)
+//   alarm      : CLOSED (debounced) continuously for >= alarm_s: debounce_s + alarm_s = 0.2 + 2.8 = 3 s
+//                after the eyes close (Euro NCAP sleep: 3 s), the same steps as the distraction timer
 //   PERCLOS    : fraction of time CLOSED over the last perclos_window_s
 //   closures   : measured on the hysteresis state before debounce, so blinks are seen too:
-//                < blink_max_s = blink (duration kept for the mean), microsleep_min_s .. alarm_s
+//                < blink_max_s = blink (duration kept for the mean), microsleep_min_s .. debounce_s + alarm_s
 //                = microsleep
 //   blinks     : with blink_close_ratio > 0 they are counted apart from the closed threshold,
 //                on the EAR before the median (update_blink): a dip below blink_close_ratio x
@@ -33,7 +34,7 @@ struct EyeStateConfig {
     float ear_open = 0.24f;
     double debounce_s = 0.2;
     double grace_s = 0.5;
-    double alarm_s = 3.0;
+    double alarm_s = 2.8;  // after the debounce: 3.0 s from closing
     double perclos_window_s = 60.0;
     double blink_max_s = 0.5;
     double microsleep_min_s = 1.0;
@@ -67,7 +68,7 @@ public:
     bool raw_closed() const { return raw_closed_; }  // hysteresis alone (blinks and closures are timed on it)
 
 private:
-    void commit(EyeState s, double since);
+    void commit(EyeState s, double t);
     void record(double t);
     void track_closure(double t, std::optional<float> ear);
 

@@ -21,11 +21,11 @@ const char* to_string(EyeState s) {
     return "?";
 }
 
-void EyeStateMachine::commit(EyeState s, double since) {
+void EyeStateMachine::commit(EyeState s, double t) {
     if (s == EyeState::CLOSED && state_ != EyeState::CLOSED) {
-        // Count the debounce window as closed time. If we come back from a short
-        // UNKNOWN gap, resume the closure that was in progress.
-        closed_since_ = since - frozen_closed_s_;
+        // Closed time counts from the debounced closure (as the distraction timer does from the
+        // debounced zone). If we come back from a short UNKNOWN gap, resume the closure in progress.
+        closed_since_ = t - frozen_closed_s_;
     }
     if (s == EyeState::OPEN) {
         alarm_ = false;
@@ -47,7 +47,7 @@ void EyeStateMachine::track_closure(double t, std::optional<float> ear) {
         const double d = t - raw_since_;
         if (d < cfg_.blink_max_s) {
             if (cfg_.blink_close_ratio <= 0) add_blink(t, d);  // else update_blink counts them
-        } else if (d >= cfg_.microsleep_min_s && d < cfg_.alarm_s) {
+        } else if (d >= cfg_.microsleep_min_s && d < cfg_.debounce_s + cfg_.alarm_s) {  // shorter than an alarm
             ++microsleeps_;
         }
     }
@@ -122,7 +122,7 @@ void EyeStateMachine::update(double t, std::optional<float> ear) {
     }
     // UNKNOWN commits immediately (grace already applied); OPEN/CLOSED need to hold.
     if (candidate_ != state_ && (candidate_ == EyeState::UNKNOWN || t - candidate_since_ >= cfg_.debounce_s - kEps))
-        commit(candidate_, candidate_since_);
+        commit(candidate_, t);
 
     if (state_ == EyeState::CLOSED) {
         closed_s_ = t - closed_since_;

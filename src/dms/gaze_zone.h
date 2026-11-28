@@ -68,7 +68,8 @@ private:
 const char* to_string(Baseline::Restart r);
 
 // Where the gaze is relative to the baseline. ROAD within +-yaw_deg / +-pitch_deg; once outside,
-// it has to come back within the smaller *_back_deg box (hysteresis at the edge).
+// it has to come back within the smaller *_back_deg box (hysteresis at the edge). LEFT / RIGHT are
+// the driver's: yaw + (image right, the camera faces the driver) is the driver's LEFT.
 enum class Zone { UNKNOWN, ROAD, LEFT, RIGHT, UP, DOWN, AWAY };
 const char* to_string(Zone z);
 
@@ -79,18 +80,19 @@ struct ZoneConfig {
 
 Zone classify(Angles rel, bool was_on_road, const ZoneConfig& cfg);
 
-// Long distraction (Euro NCAP 3-4 s): off-road time accumulates while the gaze is outside the
-// road zone and resets once it has been back on the road for back_hold_s. A shorter stay on the
-// road (one stray gaze frame) only pauses the timer, so it cannot restart a real distraction
-// from zero. Eyes closed: the timer holds (that is drowsiness, not distraction). No gaze for
-// longer than grace_s while the driver is present (head turned far away, face lost): AWAY.
+// Long distraction (Euro NCAP 3-4 s), in the same steps as the eyes:
+//   per-frame zone (hysteresis at the edge) -> debounced zone (a new zone must hold zone_hold_s)
+//   -> off-road time accumulated on the debounced zone -> alarm at alarm_s.
+// The debounce absorbs one-frame gaze jitter, so the alarm comes zone_hold_s + alarm_s after the
+// gaze leaves (0.2 + 3.0 s, inside Euro NCAP's 3-4 s). The timer resets once the debounced zone
+// has been back on the road for back_hold_s; a shorter stay only pauses it. Eyes closed: zone and
+// timer hold (that is drowsiness, not distraction). No gaze for longer than grace_s while the
+// driver is present (head turned far away, face lost): AWAY.
 struct DistractionConfig {
-    double alarm_s = 3.5;
+    double alarm_s = 3.0;
     double grace_s = 0.5;
     double back_hold_s = 0.3;
-    // The zone shown (zone(): screen, CSV) changes only after the new one has held this long, so
-    // the label does not flicker at a zone edge. The timer uses every frame's zone (raw_zone()).
-    double zone_hold_s = 0.2;
+    double zone_hold_s = 0.2;  // debounce: the zone (zone(): timer, screen, CSV) changes after holding this long
     ZoneConfig zone;
 };
 
