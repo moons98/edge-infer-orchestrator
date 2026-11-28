@@ -60,3 +60,4 @@ scripts/demo.sh live      # USB webcam
 | Wrong webcam, or `no USB webcam found` | `CAM=/dev/video0 scripts/demo.sh live` |
 | `warning: webcam ...` (no MJPEG, or below 30 fps) | `SIZE=640x480 scripts/demo.sh live` |
 | Image too dark or too bright | change `gain` / `exposure` in `config/camera.yaml` |
+| Your own video | convert it on a PC: `python tools/prep_video.py clip.mp4 --fps 30 -o clip.avi`, then `scripts/demo.sh video clip.avi` |

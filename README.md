@@ -27,7 +27,8 @@ Sources:
 - adas: OpenVINO Open Model Zoo.
 - face_attrib_net: Qualcomm AI Hub.
 
-All model files are in `models/`.
+All model files are in `models/`. [scripts/fetch_models.sh](scripts/fetch_models.sh) records where
+each one comes from and can download them again (except the team's int8 files).
 
 ## How it works
 
