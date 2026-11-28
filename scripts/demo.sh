@@ -1,10 +1,12 @@
 #!/bin/bash
-# DMS demo. Run on the Rubik Pi 3, in the repository root, with an HDMI monitor and a USB webcam.
+# DMS demo (step by step: DEMO_GUIDE.md). Run on the Rubik Pi 3, in the repository root, with an
+# HDMI monitor and a USB webcam.
 #   scripts/demo.sh                 live webcam, then the video file (q / Esc ends each part)
 #   scripts/demo.sh live            live webcam only
 #   scripts/demo.sh video [FILE]    video file only (default media/demo.mp4)
 # Environment:
 #   CAM=/dev/videoN   webcam device (default: the first USB camera found)
+#   SIZE=WxH          webcam size (default 1280x720; e.g. 640x480 for a webcam without MJPEG)
 #   HTTP=PORT         also serve the overlay to a browser at http://<board-ip>:PORT/
 #   HEADLESS=1        no monitor: browser only (HTTP defaults to 8080)
 # Keys in the window (or the buttons on the web page): d debug overlay, p performance panel,
@@ -60,13 +62,27 @@ or run without a monitor: HEADLESS=1 scripts/demo.sh"
   fi
 }
 
+check_camera_mode() {  # warn when the webcam has no MJPEG 1280x720 at 30 fps (dms still runs)
+  command -v v4l2-ctl > /dev/null || return 0
+  if ! v4l2-ctl -d "$1" --list-formats-ext 2>/dev/null | awk '
+      /\[[0-9]+\]:/ { mjpg = /MJPG/ }
+      /Size:/ { size = /1280x720/ }
+      /Interval:/ && mjpg && size && /\(30\.000 fps\)/ { ok = 1 }
+      END { exit !ok }'; then
+    echo "warning: $1 does not offer MJPEG 1280x720 at 30 fps; dms uses the nearest mode (see DEMO_GUIDE.md)"
+  fi
+}
+
 # --- parts ------------------------------------------------------------------------------------
 live() {
   local cam
   cam=$(find_camera)
   [ -n "$cam" ] || die "no USB webcam found (set CAM=/dev/videoN)"
+  check_camera_mode "$cam"
   echo "== live: $cam   (look straight ahead for 3 s to set the road direction; q / Esc to end)"
-  ./build/dms --source "usb:$cam" "${DARGS[@]}"
+  local size=()
+  [ -n "${SIZE:-}" ] && size=(--size "$SIZE")
+  ./build/dms --source "usb:$cam" "${size[@]}" "${DARGS[@]}"
 }
 
 video() {
@@ -85,7 +101,7 @@ video() {
 check_models
 setup_display
 scripts/build.sh > /dev/null || die "build failed (scripts/build.sh shows why)"
-echo "(the first run compiles the NPU / GPU graphs into cache/, about 2 s; later runs 0.3 s)"
+echo "(the first run compiles the NPU / GPU graphs into cache/, about 2.4 s; later runs about 0.5 s)"
 
 case $MODE in
   all) live; video ;;

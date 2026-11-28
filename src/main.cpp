@@ -362,6 +362,9 @@ int main(int argc, char** argv) try {
     const double wall0 = now_s();
     double prev_wall = wall0;
 
+    // Live input below kLowFps for kLowFpsHoldS (after a settling time): warn on screen.
+    constexpr double kLowFps = 25, kLowFpsHoldS = 3;
+    double low_fps_since = -1;
     double calib_restart_t = -10;
     bool calib_ready = false;
     int idle_after_done = 0;
@@ -561,6 +564,9 @@ int main(int argc, char** argv) try {
         const double dt = wall - prev_wall;
         prev_wall = wall;
         if (dt > 0) fps = fps == 0 ? 1 / dt : 0.9 * fps + 0.1 / dt;
+        if (!src->is_live() || t - first_t < kLowFpsHoldS || fps >= kLowFps) low_fps_since = -1;
+        else if (low_fps_since < 0) low_fps_since = t;
+        const bool low_fps = low_fps_since >= 0 && t - low_fps_since >= kLowFpsHoldS;
         const auto stats = pipe.stats();
 
         if (a.display || !a.out.empty() || http) {
@@ -570,6 +576,7 @@ int main(int argc, char** argv) try {
             v.e2e_ms = lat_ema;
             v.dropped = cap.dropped();
             v.face_missed = face_missed;
+            v.low_fps = low_fps ? fps : 0;
             v.debug = show_debug;
             v.perf = show_perf;
             v.mirror = cfg.display_mirror != 0;

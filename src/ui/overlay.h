@@ -39,6 +39,8 @@ struct FrameView {
     double display_fps = 0, e2e_ms = 0;
     long dropped = 0;      // frames replaced before the track stage took them
     long face_missed = 0;  // frames judged without their head pose / gaze (CPU stage late)
+    // > 0: a live camera has run below 25 fps for a while (this rate): a warning line on screen.
+    double low_fps = 0;
 
     // What to draw. Demo: state panel, accessory icons, alert banner, face box, gaze arrow, the
     // EAR plot and the gaze map with the judged gaze only (hidden while the eyes are closed).

@@ -171,6 +171,19 @@ void alert_banner(cv::Mat& img, const FrameView& v) {
     text(img, sub, {band.x + (band.width - ss.width) / 2, band.y + 80}, kWhite, 0.6);
 }
 
+// Live input slower than the pipeline is built for: blinks and quick changes are sampled coarsely.
+void low_fps_warning(cv::Mat& img, const FrameView& v) {
+    if (v.low_fps <= 0) return;
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "camera %.0f fps (needs 30): less accurate", v.low_fps);
+    int base = 0;
+    const cv::Size sz = cv::getTextSize(buf, kFont, 0.55, 1, &base);
+    // Top centre, under the calibration card and the alert band, clear of the side panels.
+    const cv::Rect box((img.cols - sz.width) / 2 - 12, 134, sz.width + 24, 30);
+    panel(img, box);
+    text(img, buf, {box.x + 12, box.y + 21}, kOrange, 0.55);
+}
+
 // Calibration prompt, top centre between the state panel and the icons: while the road baseline
 // is being taken, then its values for a few seconds once it is.
 void calibration_card(cv::Mat& img, const FrameView& v) {
@@ -487,6 +500,7 @@ void draw_overlay(cv::Mat& img, const FrameView& v) {
         gaze_map(img, v);
     }
     if (v.dms) calibration_card(img, v);
+    low_fps_warning(img, v);
     if (v.dms) alert_banner(img, v);
 }
 

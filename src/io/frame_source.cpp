@@ -70,19 +70,41 @@ std::unique_ptr<FrameSource> FrameSource::open(const std::string& spec, int widt
         // Grab raw MJPEG and decode ourselves: 7.3 ms/frame at 720p vs ~19 ms when OpenCV's
         // V4L2 backend converts (measured on the board, C920).
         src->cap_.open(dev, cv::CAP_V4L2);
+        if (!src->cap_.isOpened()) throw std::runtime_error("cannot open webcam " + dev + " (CAM=/dev/videoN or --source usb:/dev/videoN picks another)");
+        const int want_fps = fps > 0 ? fps : 30;
         src->cap_.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
         src->cap_.set(cv::CAP_PROP_FRAME_WIDTH, width);
         src->cap_.set(cv::CAP_PROP_FRAME_HEIGHT, height);
-        src->cap_.set(cv::CAP_PROP_FPS, fps > 0 ? fps : 30);
-        src->cap_.set(cv::CAP_PROP_CONVERT_RGB, 0);
+        src->cap_.set(cv::CAP_PROP_FPS, want_fps);
+        // Again: a size change can renegotiate the format (C920 at 640x480 came back as YUYV).
+        src->cap_.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
+        // What the camera agreed to: a webcam without MJPEG (or without this size / rate) picks
+        // the nearest mode it has instead.
+        const int fourcc = static_cast<int>(src->cap_.get(cv::CAP_PROP_FOURCC));
+        const int got_w = static_cast<int>(src->cap_.get(cv::CAP_PROP_FRAME_WIDTH));
+        const int got_h = static_cast<int>(src->cap_.get(cv::CAP_PROP_FRAME_HEIGHT));
+        const double got_fps = src->cap_.get(cv::CAP_PROP_FPS);
+        const char cc[5] = {static_cast<char>(fourcc & 0xff), static_cast<char>((fourcc >> 8) & 0xff),
+                            static_cast<char>((fourcc >> 16) & 0xff), static_cast<char>((fourcc >> 24) & 0xff), 0};
+        src->mjpeg_ = fourcc == cv::VideoWriter::fourcc('M', 'J', 'P', 'G');
+        if (!src->mjpeg_) {
+            // OpenCV converts to BGR instead (slower, ~19 ms/frame at 720p on this board).
+            src->cap_.set(cv::CAP_PROP_CONVERT_RGB, 1);
+            std::printf("warning: webcam gives %s, not MJPEG: OpenCV converts each frame (slower)\n", cc);
+        } else {
+            src->cap_.set(cv::CAP_PROP_CONVERT_RGB, 0);
+        }
+        if (got_w != width || got_h != height || (got_fps > 0 && got_fps + 0.5 < want_fps))
+            std::printf("warning: webcam runs at %dx%d %.0f fps, not %dx%d %d fps (alerts keep their timing; blink counts"
+                        " get less accurate below 30 fps)\n",
+                        got_w, got_h, got_fps, width, height, want_fps);
         src->cap_.set(cv::CAP_PROP_BUFFERSIZE, 1);
         src->controls_ = controls;
         src->controls_pending_ = controls.manual != 0;
         src->apply_controls();
-        src->mjpeg_ = true;
         src->live_ = true;
-        if (fps <= 0) src->fps_ = 30;
-        src->desc_ = "usb " + dev + " MJPEG " + std::to_string(width) + "x" + std::to_string(height) +
+        src->fps_ = got_fps > 0 ? static_cast<int>(got_fps + 0.5) : want_fps;
+        src->desc_ = "usb " + dev + " " + cc + " " + std::to_string(got_w) + "x" + std::to_string(got_h) +
                      (controls.manual ? " fixed exposure / gain / white balance / focus" : " auto exposure");
     } else if (spec.rfind("gst:", 0) == 0) {
         src->cap_.open(spec.substr(4), cv::CAP_GSTREAMER);
@@ -203,12 +225,17 @@ bool FrameSource::read(cv::Mat& bgr, double& t) {
         if (bgr.empty()) return false;
     } else {
         const double d0 = now_s();
+        const bool first_read = controls_pending_;
         if (!cap_.read(bgr) || bgr.empty()) {
             if (!loop_ || live_ || frame_idx_ == 0) return false;
             // Next pass starts one frame after the last one.
             cap_.set(cv::CAP_PROP_POS_FRAMES, 0);
             if (!cap_.read(bgr) || bgr.empty()) return false;
             loop_offset_ = last_file_t_ + 1.0 / fps_;
+        }
+        if (first_read) {  // a webcam without MJPEG: same re-apply as above, after the stream starts
+            controls_pending_ = false;
+            apply_controls();
         }
         // A file decodes inside read(); a live gst source also waits there for the camera.
         decode_ms_ = live_ ? -1 : (now_s() - d0) * 1e3;
