@@ -1,156 +1,285 @@
-# edge-infer-orchestrator
+# Driver Monitoring System on Rubik Pi 3
 
-Driver Monitoring System (DMS) demo on a Rubik Pi 3 (Qualcomm QCS6490). Several face models run on
-the CPU, GPU and NPU (Hexagon HTP) at their own rates; their results are fused on the CPU into
-eye state, head pose and gaze, and drawn on the camera image with alerts.
+A driver monitoring system (DMS) that runs on the Rubik Pi 3 (Qualcomm QCS6490). Five face
+models run on the CPU, GPU and NPU (Hexagon HTP) together. Their results are combined on the CPU
+to judge the driver's state from a USB webcam at 30 fps:
 
-| Model | Source | Device | Rate | Used for |
-|---|---|---|---|---|
-| BlazeFace short-range (int8) | MediaPipe Face Landmarker v2, quantized by the team | HTP | 5 Hz, or right away when tracking is lost | finding the face |
-| Face landmarks (478 points) | MediaPipe Face Landmarker v2 | GPU | every frame while tracking | EAR (eye closure), head pose, next frame's crop |
-| Face blendshapes (52, int8) | MediaPipe Face Landmarker v2, quantized by the team | HTP | 30 Hz | eyeLook → gaze |
-| face_attrib_net w8a8 | Qualcomm AI Hub Models | HTP | 2 Hz | glasses / sunglasses / mask |
-| gaze-estimation-adas-0002 | OpenVINO Open Model Zoo (PINTO's ONNX → TFLite) | GPU | 30 Hz | second gaze estimate from the eye images, fused with the blendshape one |
+- **Drowsiness:** eyes closed for 3 s.
+- **Distraction:** looking away from the road for about 3 s.
+- **Face covered:** glasses, sunglasses or a mask.
+- **Driver absent.**
 
-Head pose comes from fitting MediaPipe's canonical 3D face to the landmarks (`cv::solvePnP`);
-gaze is head pose plus the eye-in-head direction from the blendshape eyeLook coefficients. The adas
-model gives a second gaze from both eye crops and the head pose. `models/gaze_source` picks the one
-the judgement uses: `fused` (default) judges on adas while the two agree, each against its own road
-baseline, and on blendshape while they do not (adas yaw goes wrong looking up or down); `blendshape`
-or `adas` use one. Both are in the CSV (`bs_gaze_*`, `adas_*`, `gaze_src`) and drawn with the debug
-overlay (purple, blue). Each frame's face position, head pose and gazes are also checked against the
-track (a value that jumps is left out of the judgement; `gating/*` in runtime.yaml).
+The judgement and the alerts are drawn on the camera image.
 
-## Layout
+| Model | Device | Rate | Used for |
+|---|---|---|---|
+| BlazeFace short-range (int8) | NPU | 5 Hz, or right away when the face is lost | finding the face |
+| Face landmarks, 478 points (float) | GPU | every frame | eye opening (EAR), head pose, next frame's crop |
+| Face blendshapes (int8) | NPU | 30 Hz | eye direction (eyeLook) |
+| gaze-estimation-adas-0002 (float) | GPU | 30 Hz | gaze from the eye images, fused with the blendshape gaze |
+| face_attrib_net w8a8 | NPU | 2 Hz | glasses / sunglasses / mask |
 
-```
-src/
-  infer/   tflite_model     one TFLite interpreter + delegate (XNNPACK CPU, TFLite GPU, QNN HTP / QNN GPU)
-  models/  face_models      pre/post-processing per model; head_pose: PnP head pose, gaze fusion
-           geometry         rotated ROI crops
-  dms/     eye_state        eye open/closed state machine (debounce, hysteresis, PERCLOS)
-  orch/    worker           one thread per device (CPU / GPU / NPU); models live on their device's worker
-           pipeline         per-frame flow between workers, rate gating, result mailboxes
-           trace            per-job timeline (Chrome trace JSON)
-  io/      frame_source     MIPI camera, USB webcam, video file, image
-           capture          capture thread, keeps the newest frame
-           recorder         overlay video encoding on its own thread
-           mjpeg_server     overlay as MJPEG over HTTP (no-monitor output) + key buttons
-  ui/      overlay          drawing
-  app/     config           settings: YAML file + command-line overrides
-  main.cpp                  CLI, eye state machine, overlay / display / logs
-tests/     unit tests: eye state machine, DMS judgement logic, workers / mailbox
-scripts/   board.sh         sync / build / run on the board; fetch_models.sh
-tools/     bench_devices.sh per-device latency (on the board), prep_video.py, ear_separation.py
-           long_run.sh + long_run_report.py   stability run: temperatures, clocks, memory, latency per minute
-           eval_alerts.py   score a run's CSV against hand labels (alert timing, missed / false alerts)
-config/    camera.yaml, models.yaml, runtime.yaml, dms.yaml; experiments/ (other model placements)
-models/    downloaded models (git-ignored)
-```
+Source of each model:
+- BlazeFace, face landmarks and face blendshapes come from MediaPipe Face Landmarker v2. The team
+  quantized BlazeFace and the blendshapes to int8; see [models/quantized/README.md](models/quantized/README.md).
+- gaze-estimation-adas-0002 comes from the OpenVINO Open Model Zoo.
+- face_attrib_net w8a8 comes from Qualcomm AI Hub Models.
 
-## Setup
+All the models ship in `models/`, so nothing needs to be downloaded.
 
-The code is edited on a workstation and built on the board. `scripts/board.sh` copies the
-repository to `~/dms-orchestrator` on the board with rsync and runs commands there over ssh.
+## 1. Requirements
+
+| | Tested with |
+|---|---|
+| Board | Rubik Pi 3 (QCS6490), Ubuntu 24.04 (kernel 6.8.0-qcom) |
+| Packages | `libtensorflow-lite-qcom-dev` 2.16.1, `libqnn-dev` 2.46 (QAIRT), `libopencv-dev` 4.6, `cmake` ≥ 3.16, `weston` |
+| Camera | Logitech C920 (USB, 1280x720 MJPEG at 30 fps); any UVC webcam with MJPEG works |
+| Monitor | HDMI. Optional: a browser can show the overlay instead (§4) |
+
+The packages are in the Qualcomm Ubuntu image for the Rubik Pi. If one is missing:
 
 ```bash
-# 1. Models -> models/ (workstation; face_attrib_net needs `pip install qai-hub-models`)
-scripts/fetch_models.sh
-
-# 2. Board address (default ubuntu@192.168.50.140)
-export BOARD=ubuntu@<board-ip>
-
-# 3. Build on the board and run the unit tests
-scripts/board.sh test
+sudo apt install cmake libopencv-dev libtensorflow-lite-qcom-dev libqnn-dev
 ```
 
-The judgement logic and its unit tests also build on a workstation without OpenCV or TFLite:
-`cmake -S . -B build-logic -DDMS_LOGIC_ONLY=ON && cmake --build build-logic && build-logic/test_dms`.
-
-Board packages: `libtensorflow-lite-qcom-dev`, `libqnn-dev`, OpenCV with GStreamer
-(`qtiqmmfsrc` for the MIPI camera). The board image used here ships TFLite 2.16 and QAIRT 2.46.
-
-## Run
+## 2. Build (on the board)
 
 ```bash
-scripts/board.sh run --source usb --display                 # USB webcam (1280x720 MJPEG, 30 fps) on the board's monitor
-scripts/board.sh run --source usb --http 8080               # no monitor: open http://<board-ip>:8080/ in a browser
-scripts/board.sh run --source cam --display                 # MIPI camera (IMX708, 14 fps)
-scripts/board.sh run --source media/clip.avi --out out.avi --csv out.csv   # video file -> overlay video + per-frame log
+cd edge-infer-orchestrator          # the unpacked submission, on the board
+scripts/build.sh test               # build into build/ and run the unit tests
 ```
 
-Video files run in lockstep (every frame to completion, same CSV on every run); add `--realtime`
-to feed a file like a 30 fps camera instead (frames are skipped when a worker is busy).
-`--trace out.json` writes a per-worker timeline that opens in https://ui.perfetto.dev.
-Every second the log shows end-to-end latency (frame ready -> landmarks / judgement / display),
-result ages and per-model rate and latency; at exit a whole-run table gives queue / pre / infer /
-post / total p50/p95/p99 per model. `--stats out.csv` saves that table, `--timing out.csv` the
-per-frame stage times (any frame can be followed from decode to display; the decode and BGR->RGB
-conversion on the capture thread and the judgement time are columns of their own).
-All threads are pinned to the big cores (4-7) by default (`--layout none` turns that off), and the
-capture thread and workers run SCHED_FIFO when the binary has CAP_SYS_NICE (`scripts/board.sh build`
-sets it with `sudo setcap`; `--no-rt` turns it off).
+- `build.sh` also gives `build/dms` the `CAP_SYS_NICE` capability (`sudo setcap`, which asks for
+  the password once). With it, the capture and worker threads run with real-time priority.
+- Without the capability, dms still runs, on the normal scheduler.
+- Building takes about a minute.
+- The first run compiles the NPU / GPU graphs into `cache/`, which takes about 2 s. Later runs
+  start in 0.3 s.
 
-`--http PORT` serves the same overlay as an MJPEG stream (JPEG encoding on its own thread, only
-while a browser is connected; through ssh: `ssh -L 8080:localhost:8080 $BOARD`). The page has
-buttons for the keys below and also takes them from the keyboard.
+## 3. Demo
 
-At start (and after `c`) the driver is asked to look straight ahead: the road direction is
-taken from the last 3 s in which the head held still, and judging distraction starts once it is
-set. Moving the head or losing the face starts it over, with the reason shown.
+Connect the webcam and the HDMI monitor, then run:
 
-With `--display`: `d` toggles the debug overlay (mesh, ROI, head axes, raw numbers), `p` the
-performance panel, `c` recalibrates the road baseline, `q` / Esc quits. `--out` records the same
-overlay on its own thread.
+```bash
+scripts/demo.sh                     # live webcam, then the video file (q / Esc ends each part)
+scripts/demo.sh live                # live webcam only
+scripts/demo.sh video [FILE]        # video file only (default media/demo.mp4)
+```
 
-Settings are read at start from four files in `config/`, split by who changes them:
+What `demo.sh` does:
+
+- **Before starting:** checks the model files and the display, builds if needed, and finds the
+  first USB camera.
+- **Live part:** runs on the webcam.
+  - Look straight ahead for about 3 s at the start: this sets the road direction (the panel says
+    so while it waits).
+  - Then try closing your eyes for 3 s, or looking away (left, right, down at the lap, up) for 3 s.
+- **Video part:** runs the file at its own frame rate, as if it came from the camera.
+  - It prints the alert times at the end.
+  - It saves the run to `output/demo_<time>/`: the overlay video `overlay.avi`, the per-frame log
+    `frames.csv`, the latency table `stats.csv` and `dms.log`.
+
+The default video is `media/demo.mp4`: 54 s, 1280x720 at 30 fps, one driver with glasses.
+Its expected alerts:
+
+| Time (s) | Alert | What happens |
+|---|---|---|
+| 17.4 – 21.4 | DROWSY | eyes closed |
+| 32.8 – 38.0 | DISTRACTED | looking away from the road |
+| 45.2 – 46.2, 49.8 – 52.7 | DROWSY | eyes closed again, twice |
+
+To use your own phone recording, convert it to the camera's size and rate first. This runs on a
+PC with OpenCV:
+
+```bash
+python tools/prep_video.py clip.mp4 --fps 30 -o media/my_clip.avi
+scripts/demo.sh video media/my_clip.avi
+```
+
+Keys in the window (the browser page has buttons for the same keys):
+
+| Key | |
+|---|---|
+| `d` | debug overlay: face mesh, crop, head axes and the 3D fit, raw numbers |
+| `p` | performance panel: per-model latency and rate, end-to-end latency |
+| `c` | set the road direction again |
+| `q` / `Esc` | quit |
+
+Settings for `demo.sh` (environment variables):
+
+| Variable | |
+|---|---|
+| `CAM=/dev/videoN` | which webcam (default: the first USB camera) |
+| `HTTP=8080` | also show the overlay in a browser at `http://<board-ip>:8080/` |
+| `HEADLESS=1` | no monitor, browser only (port 8080 unless `HTTP` is set) |
+
+If the monitor stays black or `demo.sh` reports "no Wayland display", restart the desktop:
+
+```bash
+sudo systemctl restart weston-autostart.service
+```
+
+The display is mirrored, so the driver sees themselves as in a mirror. LEFT / RIGHT on the panel
+are the driver's left and right. Set `display/mirror: 0` in [config/camera.yaml](config/camera.yaml)
+to show the camera image as it is.
+
+## 4. Running dms directly
+
+`demo.sh` is a wrapper around `build/dms`. `./build/dms --help` lists every option.
+
+```bash
+./build/dms --source usb:/dev/video0 --display               # webcam on the monitor
+./build/dms --source usb:/dev/video0 --http 8080             # webcam, overlay in a browser
+./build/dms --source media/demo.mp4 --realtime --display     # video file at its own frame rate
+./build/dms --source media/demo.mp4 --out o.avi --csv o.csv  # video file, every frame, to files
+```
+
+How a video file runs:
+
+- Without `--realtime`, every frame is processed to completion, so each run gives the same CSV.
+- With `--realtime`, frames arrive at the file's own rate and are dropped when the pipeline is
+  busy, as with a camera.
+
+Output options:
+
+| Option | Writes |
+|---|---|
+| `--out F.avi` | the overlay video |
+| `--csv F.csv` | per frame: EAR, eye state, head pose, gaze, accessories, judgement |
+| `--timing F.csv` | per-frame stage times, from decode to display |
+| `--stats F.csv` | the latency table printed at exit (p50 / p95 / p99 per model and stage) |
+| `--trace F.json` | per-worker timeline, opens in https://ui.perfetto.dev |
+| `--record F.mjpeg` | the webcam stream exactly as received, with each frame's timestamp in `F.mjpeg.ts.csv` |
+
+A recording made with `--record F.mjpeg` replays with `--source F.mjpeg` on the same clock, so the
+judgement matches the live run.
+
+### Settings
+
+Settings are read at start from four files in `config/`:
 
 | File | What | Changed when |
 |---|---|---|
-| [camera.yaml](config/camera.yaml) | webcam exposure, gain, white balance, focus | at the demo site |
-| [models.yaml](config/models.yaml) | model files, devices, rates, thresholds tied to the landmark model (EAR, presence) | the model set changes |
+| [camera.yaml](config/camera.yaml) | webcam exposure, gain, white balance, focus; display mirror | at the demo site (lighting) |
+| [models.yaml](config/models.yaml) | model files, devices, rates, landmark thresholds | the model set changes |
 | [runtime.yaml](config/runtime.yaml) | thread placement, delegate cache, result ages, filters | rarely |
-| [dms.yaml](config/dms.yaml) | judgement: presence, eyes, baseline, distraction, accessories, alerts | tuning the logic |
+| [dms.yaml](config/dms.yaml) | judgement: eyes, road direction, distraction, accessories, alerts | tuning the logic |
 
-Each key belongs to one file (a key in the wrong file stops the program with a message).
-Experiments swap the models file for one under [config/experiments/](config/experiments/)
-(all float as before the NPU models, all on the CPU, all int8 on the NPU, mixed = the default
-without the adas gaze). Flags override the files, `--set path=value`
-overrides any single key, and `--print-config` shows what is in effect. With `--csv` or
-`--stats`, the settings a run used are saved next to it (`run.csv` -> `run.config.yaml`).
+Rules for the settings:
 
-```bash
-./build/dms --models config/experiments/npu_int8.yaml --source media/clip.avi --realtime
-./build/dms --set camera/exposure=400 --set eyes/alarm_s=2.5 --source usb --http 8080
-```
-
-`./build/dms --help` lists every option: model paths and devices (`--det-dev gpu`, `--attr-dev htp`, ...),
-per-model rates (`--det-hz`, `--bs-hz`, `--attr-hz`, `--adas-hz`), `--realtime` to play files at their own frame rate,
-`--alarm-s` for the eyes-closed alarm.
-
-Test videos from the demo webcam: `--record F.mjpeg` saves the stream exactly as the webcam sent
-it (no overlay, no re-encoding; ~11 MB/s at 720p) with each frame's timestamp in `F.mjpeg.ts.csv`.
-`--source F.mjpeg` replays it on those timestamps, so the judgement matches the live run (put
-recordings under `output/` on the board: `board.sh` sync leaves it alone and deletes other
-board-only files).
+- Each key belongs to one file. A key in the wrong file stops the program with a message.
+- Flags and `--set path=value` override the files.
+- `--print-config` shows the settings in effect.
+- A run with `--csv` or `--stats` saves its settings next to the output (`run.config.yaml`).
 
 ```bash
-./build/dms --source usb --record output/rec1.mjpeg --csv output/rec1_live.csv
-./build/dms --source output/rec1.mjpeg --csv output/rec1_replay.csv
+./build/dms --set camera/gain=96 --set eyes/alarm_s=2.5 --source usb:/dev/video0 --display
+./build/dms --models config/experiments/all_cpu.yaml --source media/demo.mp4 --realtime
 ```
 
-Evaluation: label a recording's intervals (`start,end,label` with closed / away / glasses /
-sunglasses / mask / absent; format in `tools/eval_alerts.py`), run it with `--csv`, then
-`python3 tools/eval_alerts.py labels.csv run.csv` gives each alert's timing error against the
-alarm time (Euro NCAP: +-0.2 s), missed and false alerts, eye-closure and icon timing.
-Stability: `tools/long_run.sh 12 --source F --realtime --loop --http 8080` on the board, then
-`python3 tools/long_run_report.py output/long_<time>`.
+[config/experiments/all_cpu.yaml](config/experiments/all_cpu.yaml) runs every model on the CPU.
+It is the baseline the report compares the final placement against.
 
-Or record a clip on a phone and convert it to the camera's size and rate, so time-based
-logic sees real durations:
+## 5. How it works
+
+### Threads
+
+Five kinds of threads, each waiting on a different thing:
+
+| Thread | Waits on | Does |
+|---|---|---|
+| capture | the camera | grabs and decodes each frame, keeps only the newest |
+| GPU worker | its job queue | landmarks, adas gaze |
+| NPU worker | its job queue | BlazeFace, blendshapes, face_attrib |
+| CPU worker | its job queue | models placed on the CPU (none by default) |
+| main | results | crops, judgement, drawing, display (JPEG / video encoding for `--http` / `--out` runs on its own thread) |
+
+How they cooperate:
+
+- Results go into mailboxes that keep only the latest value.
+- A slow model never holds back a frame: frames that cannot be processed in time are dropped
+  instead of queued.
+- face_attrib runs on the NPU at the same time as the landmarks on the GPU.
+
+### Per frame
+
+1. The landmarks (GPU) run on the face crop from the previous frame. BlazeFace (NPU) re-checks
+   the face at 5 Hz, or right away when tracking is lost.
+2. The blendshapes (NPU) and the adas gaze (GPU) run in parallel on the new landmarks.
+3. Head pose comes from fitting MediaPipe's canonical 3D face to the landmarks (`cv::solvePnP`).
+4. Gaze is the head pose plus the eye-in-head direction:
+   - It comes from the adas model while it agrees with the blendshape estimate, and from the
+     blendshapes otherwise.
+   - A value that jumps away from the track is left out.
+5. The judgement filters each signal, decides per frame, debounces (0.2 s) and then times the
+   debounced state:
+   - **Eyes:** EAR, median of 3 frames, hysteresis 0.15 / 0.24. DROWSY after 2.8 s closed past
+     the debounce, about 3 s after the eyes close.
+   - **Gaze:** One Euro filter, road zone ±20° yaw / ±15° pitch (with hysteresis). DISTRACTED
+     after 3 s off the road past the debounce.
+   - **Alerts:** stay on at least 1 s.
+
+Every threshold is in [config/dms.yaml](config/dms.yaml).
+
+### Code
+
+```
+src/
+  main.cpp          CLI, main loop: judgement, overlay, display, logs
+  app/              config: the YAML files + command-line overrides
+  infer/            tflite_model: one TFLite interpreter + delegate (XNNPACK CPU, GPU, QNN HTP)
+  models/           face_models: pre/post-processing per model
+                    head_pose: PnP head pose, gaze fusion; geometry: rotated crops
+  orch/             worker: one thread per device; pipeline: per-frame flow, rates, mailboxes
+                    affinity: core pinning and priority; trace / model_stat: timing
+  dms/              judgement: eye_state, gaze_zone, alerts, presence, accessories, filters
+  io/               frame_source (webcam, MIPI camera, file), capture thread, recorder,
+                    mjpeg_server (overlay over HTTP)
+  ui/               overlay drawing
+tests/              unit tests: eye state machine, DMS judgement, workers / mailbox
+config/             settings (§4); experiments/all_cpu.yaml
+models/             model files; quantized/ holds the int8 models
+scripts/            build.sh, demo.sh; board.sh (developing from a PC); fetch_models.sh
+tools/              measurement and evaluation (§6)
+```
+
+The judgement and the workers do not depend on OpenCV or TFLite. Their unit tests also build on
+a PC:
 
 ```bash
-python tools/prep_video.py media/clip.mp4 --fps 30   # -> media/clip_1280x720_30fps.avi
+cmake -S . -B build-logic -DDMS_LOGIC_ONLY=ON && cmake --build build-logic && build-logic/test_dms
 ```
 
-Face videos and model files are git-ignored. Do not commit them.
+## 6. Reproducing the measurements
+
+All of these run on the board in the repository root.
+
+The report fed the same video as a C920-like MJPEG stream; `media/demo.mp4` is H.264. Decoding it
+takes about 2.8 ms instead of about 7 ms, so the end-to-end latency comes out lower. The model
+latencies and the alerts are the same.
+
+| Measurement | Command |
+|---|---|
+| Latency of one run | `./build/dms --source media/demo.mp4 --realtime --stats s.csv --timing t.csv` (the table is also printed at exit) |
+| 30-minute stability: temperatures, clocks, memory, latency per minute | `tools/long_run.sh 30 --source media/demo.mp4 --realtime --loop`, then `python3 tools/long_run_report.py output/long_<time>` |
+| All on the CPU vs the final placement | the latency run, once more with `--models config/experiments/all_cpu.yaml` |
+| Per-model latency on CPU / GPU / NPU | `tools/bench_devices.sh models/*.tflite models/quantized/*.tflite` |
+| Alert timing against hand labels | `python3 tools/eval_alerts.py labels.csv frames.csv` (label format in the script) |
+
+## 7. Developing from a PC
+
+`scripts/board.sh` copies the repository to `~/dms-orchestrator` on the board with rsync and runs
+commands there over ssh. The board address is `BOARD=ubuntu@<board-ip>`.
+
+```bash
+scripts/board.sh test               # sync, build, unit tests
+scripts/board.sh demo live          # sync, then scripts/demo.sh on the board
+scripts/board.sh run --source usb:/dev/video0 --http 8080
+```
+
+Notes:
+
+- The sync deletes files that exist only on the board, except `output/`. Keep recordings under
+  `output/`.
+- [scripts/fetch_models.sh](scripts/fetch_models.sh) shows where each upstream model comes from
+  and downloads them again (except the team's int8 BlazeFace and blendshapes).
