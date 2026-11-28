@@ -4,6 +4,7 @@
 #   scripts/board.sh build           sync + cmake build on the board
 #   scripts/board.sh test            build + run unit tests (eye state, DMS logic, workers/mailbox)
 #   scripts/board.sh run [dms args]  build + run ./build/dms (Wayland env set for --display)
+#   scripts/board.sh demo [part]     sync + scripts/demo.sh on the board
 #   scripts/board.sh shell CMD...    run a command in ~/dms-orchestrator on the board
 set -e
 BOARD=${BOARD:-ubuntu@192.168.50.140}
@@ -15,9 +16,7 @@ sync() {
 }
 build() {
   sync
-  ssh "$BOARD" "cd $REMOTE && cmake -S . -B build -DCMAKE_BUILD_TYPE=Release > /dev/null && cmake --build build -j8 2>&1 | grep -E 'error|warning|Error' ; test -x build/dms"
-  # SCHED_FIFO for the capture thread and workers (dms falls back to normal priority without it).
-  ssh "$BOARD" "cd $REMOTE && (sudo -n setcap cap_sys_nice+ep build/dms 2>/dev/null || echo 'setcap failed: dms runs without real-time priority')"
+  ssh "$BOARD" "cd $REMOTE && scripts/build.sh"
 }
 remote() {
   # Wayland session of the logged-in desktop user, so --display works over ssh.
@@ -28,7 +27,8 @@ cmd=${1:-build}; shift || true
 case $cmd in
   sync) sync ;;
   build) build ;;
-  test) build && remote "./build/test_eye_state && ./build/test_dms && ./build/test_orch" ;;
+  test) sync && ssh "$BOARD" "cd $REMOTE && scripts/build.sh test" ;;
+  demo) sync && remote scripts/demo.sh "$@" ;;
   run) build && remote ./build/dms "$@" ;;
   shell) remote "$@" ;;
   *) echo "unknown command $cmd"; exit 1 ;;

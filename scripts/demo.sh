@@ -1,0 +1,95 @@
+#!/bin/bash
+# DMS demo. Run on the Rubik Pi 3, in the repository root, with an HDMI monitor and a USB webcam.
+#   scripts/demo.sh                 live webcam, then the video file (q / Esc ends each part)
+#   scripts/demo.sh live            live webcam only
+#   scripts/demo.sh video [FILE]    video file only (default media/demo.mp4)
+# Environment:
+#   CAM=/dev/videoN   webcam device (default: the first USB camera found)
+#   HTTP=PORT         also serve the overlay to a browser at http://<board-ip>:PORT/
+#   HEADLESS=1        no monitor: browser only (HTTP defaults to 8080)
+# Keys in the window (or the buttons on the web page): d debug overlay, p performance panel,
+# c recalibrate the road direction, q / Esc quit.
+# The video part saves the overlay video, the per-frame CSV and the log to output/demo_<time>/.
+set -eo pipefail
+cd "$(dirname "$0")/.."
+
+MODE=${1:-all}
+VIDEO=${2:-media/demo.mp4}
+OUT=output/demo_$(date +%m%d_%H%M%S)
+
+die() { echo "demo: $*" >&2; exit 1; }
+
+# --- checks -----------------------------------------------------------------------------------
+check_models() {
+  local missing=0 dir f
+  dir=$(awk '/^ *dir:/ {gsub(/"/, "", $2); print $2; exit}' config/models.yaml)
+  for f in $(awk '/^ *path:/ {gsub(/"/, "", $2); print $2}' config/models.yaml); do
+    [ -f "$dir/$f" ] || { echo "missing model: $dir/$f"; missing=1; }
+  done
+  [ $missing = 0 ] || die "model files are missing (they ship in models/; see README)"
+}
+
+find_camera() {
+  [ -n "${CAM:-}" ] && { echo "$CAM"; return; }
+  local v
+  for v in /sys/class/video4linux/video*; do
+    # USB camera, first node of the device (the second one is metadata)
+    if readlink -f "$v/device" | grep -q /usb && [ "$(cat "$v/index" 2>/dev/null)" = 0 ]; then
+      echo "/dev/$(basename "$v")"; return
+    fi
+  done
+}
+
+setup_display() {  # sets DARGS (runs in this shell so that die stops the script)
+  local port=${HTTP:-}
+  DARGS=()
+  if [ "${HEADLESS:-0}" = 1 ]; then
+    port=${port:-8080}
+  else
+    export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
+    export QT_QPA_PLATFORM=wayland
+    [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] ||
+      die "no Wayland display. Connect the HDMI monitor and run
+      sudo systemctl restart weston-autostart.service
+or run without a monitor: HEADLESS=1 scripts/demo.sh"
+    DARGS+=(--display)
+  fi
+  if [ -n "$port" ]; then
+    DARGS+=(--http "$port")
+    echo "overlay in a browser: http://$(hostname -I | awk '{print $1}'):$port/"
+  fi
+}
+
+# --- parts ------------------------------------------------------------------------------------
+live() {
+  local cam
+  cam=$(find_camera)
+  [ -n "$cam" ] || die "no USB webcam found (set CAM=/dev/videoN)"
+  echo "== live: $cam   (look straight ahead for 3 s to set the road direction; q / Esc to end)"
+  ./build/dms --source "usb:$cam" "${DARGS[@]}"
+}
+
+video() {
+  [ -f "$VIDEO" ] || die "no video $VIDEO (give one: scripts/demo.sh video FILE; see README)"
+  mkdir -p "$OUT"
+  echo "== video: $VIDEO -> $OUT/   (q / Esc to end early)"
+  # --realtime: frames arrive at the file's own rate, as from the camera
+  ./build/dms --source "$VIDEO" --realtime "${DARGS[@]}" \
+    --out "$OUT/overlay.avi" --csv "$OUT/frames.csv" --stats "$OUT/stats.csv" 2>&1 | tee "$OUT/dms.log"
+  echo
+  echo "== alerts (seconds on the video's clock)"
+  grep '^EVENT' "$OUT/dms.log" | sed 's/^EVENT /  /' || echo "  none"
+  echo "== results in $OUT/: overlay.avi, frames.csv, stats.csv, dms.log"
+}
+
+check_models
+setup_display
+scripts/build.sh > /dev/null || die "build failed (scripts/build.sh shows why)"
+echo "(the first run compiles the NPU / GPU graphs into cache/, about 2 s; later runs 0.3 s)"
+
+case $MODE in
+  all) live; video ;;
+  live) live ;;
+  video) video ;;
+  *) die "unknown part '$MODE' (live | video)" ;;
+esac
