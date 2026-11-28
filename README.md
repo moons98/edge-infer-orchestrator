@@ -21,7 +21,8 @@ The judgement and the alerts are drawn on the camera image.
 
 Source of each model:
 - BlazeFace, face landmarks and face blendshapes come from MediaPipe Face Landmarker v2. The team
-  quantized BlazeFace and the blendshapes to int8; see [models/quantized/README.md](models/quantized/README.md).
+  quantized BlazeFace and the blendshapes to int8 (the blendshape input points are normalized on
+  the CPU first).
 - gaze-estimation-adas-0002 comes from the OpenVINO Open Model Zoo.
 - face_attrib_net w8a8 comes from Qualcomm AI Hub Models.
 
@@ -189,10 +190,10 @@ Five kinds of threads, each waiting on a different thing:
 | Thread | Waits on | Does |
 |---|---|---|
 | capture | the camera | grabs and decodes each frame, keeps only the newest |
-| GPU worker | its job queue | landmarks, adas gaze |
+| GPU worker | its job queue | landmarks, adas gaze; face tracking (next frame's crop, re-check against BlazeFace) |
 | NPU worker | its job queue | BlazeFace, blendshapes, face_attrib |
-| CPU worker | its job queue | models placed on the CPU (none by default) |
-| main | results | crops, judgement, drawing, display (JPEG / video encoding for `--http` / `--out` runs on its own thread) |
+| CPU worker | its job queue | head pose (PnP), both gazes, rejecting jumps, One Euro filters; hands the blendshapes and adas to their workers |
+| main | results | EAR, judgement, drawing, display (JPEG / video encoding for `--http` / `--out` runs on its own thread) |
 
 How they cooperate:
 

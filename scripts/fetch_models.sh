@@ -8,7 +8,7 @@
 # gaze-estimation-adas-0002 comes as PINTO's ONNX of the OpenVINO model and is converted to TFLite
 # with onnx2tf (ONNX2TF=/path/to/onnx2tf); without it that model is skipped (run with
 # --set models/adas_gaze/hz=0). models/quantized/ holds every quantized model: face_attrib w8a8
-# from this script, the int8 MediaPipe models from the team (see the README there).
+# from this script, the int8 MediaPipe models from the team.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/models"
