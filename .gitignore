@@ -1,6 +1,3 @@
-# Models from scripts/fetch_models.sh
-models/
-
 # Compiled delegate caches (QNN context binaries, GPU kernels), made on the board
 cache/
 
@@ -26,6 +23,9 @@ __pycache__/
 *.npz
 *.npy
 *.mjpeg
+
+# Models ship with the repository (models/, about 24 MB)
+!models/**/*.tflite
 
 # Run results (overlay videos, CSVs, logs, long runs); board-only on the board, never synced
 output/
