@@ -383,6 +383,16 @@ int main() {
         check(s.baseline().ready(), "monitor: baseline kept while absent");
         s.recalibrate();
         check(!s.baseline().ready(), "monitor: recalibrate starts the baseline over");
+        // Recalibrating while DISTRACTED: the off-road time belonged to the old baseline, so the
+        // alert clears (after its 0.5 s) instead of holding until the new baseline is ready.
+        DmsMonitor rc;
+        run(0, 6.5, 30, [&](double t) { rc.update(in(t, 0.3f, {0, 20})); });
+        run(6.5, 10.5, 30, [&](double t) { rc.update(in(t, 0.3f, {35, 20})); });
+        check(rc.alerts().shown() == Alert::DISTRACTED, "monitor: looking right -> DISTRACTED before recalibrating");
+        rc.recalibrate();
+        run(10.5, 11.2, 30, [&](double t) { rc.update(in(t, 0.3f, {35, 20})); });
+        check(!rc.baseline().ready() && rc.distraction().off_road_s() == 0 && rc.alerts().shown() == Alert::NONE,
+              "monitor: recalibrate clears the distraction timer and its alert");
 
         // Sunglasses: drowsiness is not judged, distraction still is.
         DmsMonitor sd;

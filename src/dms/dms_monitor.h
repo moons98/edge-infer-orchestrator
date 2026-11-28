@@ -58,7 +58,15 @@ public:
     const EyeStateMachine& eyes() const { return eyes_; }
     EyeNote eye_note() const { return eye_note_; }
     const Baseline& baseline() const { return base_; }
-    void recalibrate() { base_.reset(); }
+    // Starts the baseline over. Off-road time and the gaze choice were relative to the old
+    // baseline, so they start over too (a DISTRACTED alert then clears on its own clear_s).
+    void recalibrate() {
+        base_.reset();
+        distraction_.reset();
+        sel_.reset();
+        gaze_rel_.reset();
+        gaze_used_ = GazeSelector::Source::NONE;
+    }
     const DistractionMonitor& distraction() const { return distraction_; }
     const AccessoryMonitor& accessories() const { return accessories_; }
     const AlertManager& alerts() const { return alerts_; }
