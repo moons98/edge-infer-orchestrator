@@ -26,6 +26,8 @@ __pycache__/
 
 # Models ship with the repository (models/, about 24 MB)
 !models/**/*.tflite
+# Example video for the demo (scripts/demo.sh video)
+!media/demo.mp4
 
 # Run results (overlay videos, CSVs, logs, long runs); board-only on the board, never synced
 output/
