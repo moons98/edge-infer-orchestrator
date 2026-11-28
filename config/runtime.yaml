@@ -4,7 +4,7 @@
 threads:
   layout: "big"            # big = every thread on cores 4-7 (A78) | none
   realtime_priority: 1     # SCHED_FIFO for capture and workers when allowed (0 = off)
-  cache_dir: "cache"       # compiled delegate graphs; "" = compile on every start (2.4 s vs 0.3 s)
+  cache_dir: "cache"       # compiled delegate graphs; "" = compile on every start (models ready in 2.4 s vs 0.5 s)
 tracking:
   mesh_hold_s: 0.3         # keep showing the last mesh this long after losing the face
   reseed_dist: 0.5         # detector re-check: track center this far from the face (box sizes) ...
