@@ -61,7 +61,7 @@ constexpr const char* kDefaultConfigDir = "config";
 void usage() {
     std::puts(
         "usage: dms [options]\n"
-        "  --source S        cam[:N] (MIPI) | usb[:/dev/videoN] (UVC) | gst:<pipeline> | video file | image (default cam)\n"
+        "  --source S        cam[:N] (MIPI) | usb[:/dev/videoN] (UVC; usb = first USB camera) | gst:<pipeline> | video file | image (default cam)\n"
         "  --config-dir DIR  settings: DIR/camera.yaml, models.yaml, runtime.yaml, dms.yaml (default config;\n"
         "                    \"\" = built-in defaults only); --print-config shows the result\n"
         "  --models FILE     use FILE instead of DIR/models.yaml (experiments: config/experiments/*.yaml)\n"

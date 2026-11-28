@@ -1,7 +1,10 @@
 #include "io/frame_source.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
 
 #include <vector>
@@ -18,6 +21,27 @@ bool ends_with(const std::string& s, const std::string& suffix) {
 
 double now_s() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// First USB camera: a /sys/class/video4linux node on a USB device with index 0 (a UVC camera's
+// second node is metadata). /dev/video0 when there is none (the open then reports the error).
+std::string first_usb_camera() {
+    namespace fs = std::filesystem;
+    std::vector<std::string> found;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator("/sys/class/video4linux", ec)) {
+        const std::string dev = fs::canonical(e.path() / "device", ec).string();
+        if (ec || dev.find("/usb") == std::string::npos) continue;
+        std::ifstream idx(e.path() / "index");
+        int i = -1;
+        if (idx >> i && i == 0) found.push_back(e.path().filename().string());
+    }
+    if (found.empty()) return "/dev/video0";
+    // videoN in number order (directory order is arbitrary)
+    std::sort(found.begin(), found.end(), [](const std::string& a, const std::string& b) {
+        return a.size() != b.size() ? a.size() < b.size() : a < b;
+    });
+    return "/dev/" + found.front();
 }
 
 }  // namespace
@@ -42,7 +66,7 @@ std::unique_ptr<FrameSource> FrameSource::open(const std::string& spec, int widt
         src->desc_ = "camera " + id + " " + std::to_string(width) + "x" + std::to_string(height) + "@" +
                      (fps > 0 ? std::to_string(fps) : "auto");
     } else if (spec == "usb" || spec.rfind("usb:", 0) == 0) {
-        const std::string dev = spec == "usb" ? "/dev/video2" : spec.substr(4);
+        const std::string dev = spec == "usb" ? first_usb_camera() : spec.substr(4);
         // Grab raw MJPEG and decode ourselves: 7.3 ms/frame at 720p vs ~19 ms when OpenCV's
         // V4L2 backend converts (measured on the board, C920).
         src->cap_.open(dev, cv::CAP_V4L2);
