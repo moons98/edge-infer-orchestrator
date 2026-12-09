@@ -87,6 +87,9 @@ tools/       measurement scripts
 ./build/dms --set eyes/alarm_s=2.5 --print-config               # override a setting, show all
 ```
 
+To run your own video, convert it on a PC first: `python tools/prep_video.py clip.mp4 --fps 30 -o
+clip.avi`, then `scripts/demo.sh video clip.avi`.
+
 ## Reproducing the report's measurements
 
 | Measurement | Command (on the board) |
@@ -95,9 +98,6 @@ tools/       measurement scripts
 | All models on the CPU | the same, with `--models config/experiments/all_cpu.yaml` |
 | 30-minute stability | `tools/long_run.sh 30 --source media/demo.mp4 --realtime --loop`, then `python3 tools/long_run_report.py output/long_<time>` |
 | Per-model latency per device | `tools/bench_devices.sh models/*.tflite models/quantized/*.tflite` |
-
-The report fed this video as a C920-like MJPEG stream. `demo.mp4` is H.264, which decodes about
-4 ms faster, so its end-to-end latency comes out lower.
 
 ## From a PC
 

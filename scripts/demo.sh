@@ -69,7 +69,7 @@ check_camera_mode() {  # warn when the webcam has no MJPEG 1280x720 at 30 fps (d
       /Size:/ { size = /1280x720/ }
       /Interval:/ && mjpg && size && /\(30\.000 fps\)/ { ok = 1 }
       END { exit !ok }'; then
-    echo "warning: $1 does not offer MJPEG 1280x720 at 30 fps; dms uses the nearest mode (see DEMO_GUIDE.md)"
+    echo "warning: $1 does not offer MJPEG 1280x720 at 30 fps; dms uses the nearest mode (if it is slow, try SIZE=640x480)"
   fi
 }
 

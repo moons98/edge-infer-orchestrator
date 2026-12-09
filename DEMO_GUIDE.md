@@ -15,33 +15,36 @@ Run everything on the Rubik Pi 3, in the repository root.
 - USB webcam with MJPEG 1280x720 at 30 fps (tested: Logitech C920).
 - HDMI monitor and a keyboard on the board.
 
-## 2. Build
+## 2. Get the code and build
 
 ```bash
+git clone https://github.com/moons98/edge-infer-orchestrator.git
+cd edge-infer-orchestrator
 scripts/build.sh test
 ```
 
 It ends with `built build/dms`. sudo may ask for the password once: it lets `dms` use real-time
-thread priority.
+thread priority. The model files, including the quantized ones, are already in `models/`.
 
 ## 3. Demo
 
 ```bash
 scripts/demo.sh video     # example video (media/demo.mp4)
 scripts/demo.sh live      # USB webcam
+HEADLESS=1 scripts/demo.sh live       # no monitor: open http://<board-ip>:8080/ in a browser
+CAM=/dev/video0 scripts/demo.sh live  # pick the webcam yourself
 ```
 
-**Video:** plays the 54 s clip and prints the alerts at the end. Expected:
+**Calibration (both modes):** for the first 3 s the face must stay in view, then "LOOK STRAIGHT
+AHEAD" asks you to look ahead and hold still for 3 s. It then shows "CALIBRATED", and alerts can
+fire after that.
 
-| Time (s) | Alert |
-|---|---|
-| 17.4 | DROWSY (eyes closed) |
-| 32.8 | DISTRACTED (looking away) |
-| 45.2, 49.8 | DROWSY |
+**Video:** plays the 52 s example clip with the overlay on the monitor, prints the alerts at the
+end, and saves `overlay.avi`, `frames.csv`, `stats.csv` and `dms.log` to `output/demo_<time>/`.
 
 **Live:** place the camera in front of you, slightly below eye level, 50–80 cm away. Then:
 
-1. Sit still and look straight ahead for about 3 s, until "LOOK STRAIGHT AHEAD" goes away.
+1. Sit still and look straight ahead until "CALIBRATED" appears (about 6 s).
 2. Close your eyes for 3 s: DROWSY.
 3. Look left, right, up or down for about 3 s: DISTRACTED.
 
@@ -50,14 +53,3 @@ scripts/demo.sh live      # USB webcam
 - `p`: performance panel
 - `c`: set straight ahead again
 - `q`: quit
-
-## 4. If something goes wrong
-
-| Problem | Fix |
-|---|---|
-| Monitor black, or `no Wayland display` | `sudo systemctl restart weston-autostart.service` |
-| No monitor | `HEADLESS=1 scripts/demo.sh live`, then open `http://<board-ip>:8080/` |
-| Wrong webcam, or `no USB webcam found` | `CAM=/dev/video0 scripts/demo.sh live` |
-| `warning: webcam ...` (no MJPEG, or below 30 fps) | `SIZE=640x480 scripts/demo.sh live` |
-| Image too dark or too bright | change `gain` / `exposure` in `config/camera.yaml` |
-| Your own video | convert it on a PC: `python tools/prep_video.py clip.mp4 --fps 30 -o clip.avi`, then `scripts/demo.sh video clip.avi` |
