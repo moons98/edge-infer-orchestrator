@@ -9,15 +9,17 @@
 #   SIZE=WxH          webcam size (default 1280x720; e.g. 640x480 for a webcam without MJPEG)
 #   HTTP=PORT         also serve the overlay to a browser at http://<board-ip>:PORT/
 #   HEADLESS=1        no monitor: browser only (HTTP defaults to 8080)
+#   SAVE_ONLY=1       no monitor, no browser: only save the results (for the video part)
 # Keys in the window (or the buttons on the web page): d debug overlay, p performance panel,
 # c recalibrate the road direction, q / Esc quit.
-# The video part saves the overlay video, the per-frame CSV and the log to output/demo_<time>/.
+# Results: the video part saves the overlay video, the per-frame CSV, the latency table and the log
+# to output/video_<time>/; the live part saves the same without the video to output/live_<time>/.
 set -eo pipefail
 cd "$(dirname "$0")/.."
 
 MODE=${1:-all}
 VIDEO=${2:-media/demo.mp4}
-OUT=output/demo_$(date +%m%d_%H%M%S)
+STAMP=$(date +%m%d_%H%M%S)
 
 die() { echo "demo: $*" >&2; exit 1; }
 
@@ -45,15 +47,21 @@ find_camera() {
 setup_display() {  # sets DARGS (runs in this shell so that die stops the script)
   local port=${HTTP:-}
   DARGS=()
+  if [ "${SAVE_ONLY:-0}" = 1 ]; then
+    echo "SAVE_ONLY: no window, no browser; results are saved only"
+    return
+  fi
   if [ "${HEADLESS:-0}" = 1 ]; then
     port=${port:-8080}
   else
     export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
     export QT_QPA_PLATFORM=wayland
-    [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] ||
+    # the socket can outlive weston, so check the process too
+    [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && pgrep -x weston > /dev/null ||
       die "no Wayland display. Connect the HDMI monitor and run
       sudo systemctl restart weston-autostart.service
-or run without a monitor: HEADLESS=1 scripts/demo.sh"
+or run without a monitor: HEADLESS=1 scripts/demo.sh (browser)
+                       or SAVE_ONLY=1 scripts/demo.sh video (save the results only)"
     DARGS+=(--display)
   fi
   if [ -n "$port" ]; then
@@ -80,22 +88,31 @@ live() {
   [ -n "$cam" ] || die "no USB webcam found (set CAM=/dev/videoN)"
   check_camera_mode "$cam"
   echo "== live: $cam   (look straight ahead for 3 s to set the road direction; q / Esc to end)"
-  local size=()
+  local size=() out=output/live_$STAMP
   [ -n "${SIZE:-}" ] && size=(--size "$SIZE")
-  ./build/dms --source "usb:$cam" "${size[@]}" "${DARGS[@]}"
+  mkdir -p "$out"
+  # no overlay video here: encoding it live costs CPU time and can make dms skip frames
+  ./build/dms --source "usb:$cam" "${size[@]}" "${DARGS[@]}" \
+    --csv "$out/frames.csv" --stats "$out/stats.csv" 2>&1 | tee "$out/dms.log"
+  report "$out" "frames.csv, stats.csv, dms.log"
+}
+
+report() {  # alerts from the log, then where the results are
+  echo
+  echo "== alerts (seconds since the start)"
+  grep '^EVENT' "$1/dms.log" | sed 's/^EVENT /  /' || echo "  none"
+  echo "== results in $1/: $2"
 }
 
 video() {
   [ -f "$VIDEO" ] || die "no video $VIDEO (give one: scripts/demo.sh video FILE; see README)"
-  mkdir -p "$OUT"
-  echo "== video: $VIDEO -> $OUT/   (q / Esc to end early)"
+  local out=output/video_$STAMP
+  mkdir -p "$out"
+  echo "== video: $VIDEO -> $out/   (q / Esc to end early)"
   # --realtime: frames arrive at the file's own rate, as from the camera
   ./build/dms --source "$VIDEO" --realtime "${DARGS[@]}" \
-    --out "$OUT/overlay.avi" --csv "$OUT/frames.csv" --stats "$OUT/stats.csv" 2>&1 | tee "$OUT/dms.log"
-  echo
-  echo "== alerts (seconds on the video's clock)"
-  grep '^EVENT' "$OUT/dms.log" | sed 's/^EVENT /  /' || echo "  none"
-  echo "== results in $OUT/: overlay.avi, frames.csv, stats.csv, dms.log"
+    --out "$out/overlay.avi" --csv "$out/frames.csv" --stats "$out/stats.csv" 2>&1 | tee "$out/dms.log"
+  report "$out" "overlay.avi, frames.csv, stats.csv, dms.log"
 }
 
 check_models

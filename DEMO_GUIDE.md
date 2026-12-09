@@ -13,7 +13,7 @@ Run everything on the Rubik Pi 3, in the repository root.
   ```
 
 - USB webcam with MJPEG 1280x720 at 30 fps (tested: Logitech C920).
-- HDMI monitor and a keyboard on the board.
+- HDMI monitor and a keyboard on the board, or a browser on another PC on the same network.
 
 ## 2. Get the code and build
 
@@ -28,19 +28,34 @@ thread priority. The model files, including the quantized ones, are already in `
 
 ## 3. Demo
 
+**With a monitor on the board** (HDMI), the overlay opens in a window:
+
 ```bash
 scripts/demo.sh video     # example video (media/demo.mp4)
 scripts/demo.sh live      # USB webcam
-HEADLESS=1 scripts/demo.sh live       # no monitor: open http://<board-ip>:8080/ in a browser
-CAM=/dev/video0 scripts/demo.sh live  # pick the webcam yourself
 ```
 
-**Calibration (both modes):** for the first 3 s the face must stay in view, then "LOOK STRAIGHT
+**Without a monitor, in a browser:** open `http://<board-ip>:8080/` on a PC on the same network:
+
+```bash
+HEADLESS=1 scripts/demo.sh video
+HEADLESS=1 scripts/demo.sh live
+```
+
+**Without a monitor, results only:** no window and no browser; the video runs and its results
+are saved:
+
+```bash
+SAVE_ONLY=1 scripts/demo.sh video
+```
+
+If the webcam is not found, name it: `CAM=/dev/video0 scripts/demo.sh live`.
+
+**Calibration (video and live):** for the first 3 s the face must stay in view, then "LOOK STRAIGHT
 AHEAD" asks you to look ahead and hold still for 3 s. It then shows "CALIBRATED", and alerts can
 fire after that.
 
-**Video:** plays the 52 s example clip with the overlay on the monitor, prints the alerts at the
-end, and saves `overlay.avi`, `frames.csv`, `stats.csv` and `dms.log` to `output/demo_<time>/`.
+**Video:** feeds the 52 s example clip at its own frame rate, as if it came from the camera.
 
 **Live:** place the camera in front of you, slightly below eye level, 50–80 cm away. Then:
 
@@ -48,8 +63,16 @@ end, and saves `overlay.avi`, `frames.csv`, `stats.csv` and `dms.log` to `output
 2. Close your eyes for 3 s: DROWSY.
 3. Look left, right, up or down for about 3 s: DISTRACTED.
 
-**Keys:**
+**Keys** (in the browser, the buttons on the page):
 - `d`: debug view
 - `p`: performance panel
 - `c`: set straight ahead again
 - `q`: quit
+
+**Results:** each run, in all three ways, prints the alerts at the end and saves its results.
+Quit with `q` (or the button in the browser): Ctrl-C leaves `stats.csv` out.
+
+| Mode | Folder | Files |
+|---|---|---|
+| video | `output/video_<time>/` | `overlay.avi` (video with the overlay), `frames.csv` (per frame), `stats.csv` (latency), `dms.log` |
+| live | `output/live_<time>/` | the same without `overlay.avi` |
